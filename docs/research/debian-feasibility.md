@@ -65,7 +65,7 @@ QEMU не заменяет тест на старом vendor kernel.
 | Audio/sensors | Android HAL | peripheral, отложить | вероятен DSP closure | stubs пока не проверены |
 | Suspend/resume | Android unchanged | function unknown | vendor зависимости unknown | проверять PSCI/CPR/wake/panel independently |
 
-Порядок: host reproducibility → разрешённый recovery gate → A по необходимости,
-не обязательный для D → B как короткий headless/ABI этап → C только для одной
-доказанной зависимости → D параллельно, как целевой стек. Не тратить M1 на
-полное воспроизведение Android Framework или замену загрузчика.
+Порядок: host reproducibility и [разрешённый RAM-only M2](../milestones/M2-ram-bringup.md)
+независимо от Android root/EDL → B как короткий headless/ABI этап → C только
+для доказанной зависимости → D параллельно как целевой стек. A необязателен.
+Не тратить M1 на воспроизведение Android Framework или замену загрузчика.

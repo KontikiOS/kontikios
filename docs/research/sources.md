@@ -61,8 +61,10 @@ llvm-objdump -d --demangle "$d/lib64/libsurfaceflinger.so" > "$a/sf-asm.txt"
 `META-INF/com/android/metadata` и `boot.img`, проверен CRC выбранного ZIP entry,
 записаны SHA256 извлечённых `boot.img` и DTB. OTA fingerprint совпал с live;
 не проверено, что обновление можно безопасно применить или что installed
-partition побайтово совпадает. Полный UPX не скачивался, подпись полного
-пакета не проверялась. `external/ota-{zip,metadata,boot}.txt`, `ota-epdc.asm`,
+partition побайтово совпадает. В M0 полный UPX не скачивался; в
+[M1](../milestones/M1-report.md#stock-recovery-восстановлен-офлайн-из-подписанного-ota)
+полный пакет получен, CMS проверена по сертификату из Android, а recovery
+восстановлен из дельты. `external/ota-{zip,metadata,boot}.txt`, `ota-epdc.asm`,
 `ota-epdc-temperature.asm`, `ota-vmlinux.log` содержат воспроизводимые
 доказательства. История EDL — [таблица](../reverse-engineering/edl.md).
 

@@ -1,3 +1,6 @@
+/artifacts/*
+!/artifacts/raw/
+!/artifacts/analysis/
 /artifacts/raw/*
 !/artifacts/raw/.gitkeep
 /artifacts/analysis/*

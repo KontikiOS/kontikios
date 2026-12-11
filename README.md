@@ -1,9 +1,13 @@
 # KonOS
 
 Исследование нативного Debian 13 ARM64 для ONYX BOOX Kon‑Tiki 2.
-На M0 прошивка и конфигурация устройства не менялись. KonOS как ОС пока не реализуется.
+Собственный `/init` и динамический Debian ARM64 проверены в QEMU;
+на читалке после RAM-пробы загрузился штатный Android. Нативный Debian
+на устройстве ещё не запущен.
 
+- [Документация реверс-инжиниринга](docs/reverse-engineering/README.md)
 - [Отчёт M0 и чеклист владельца](docs/milestones/M0-report.md)
+- [Отчёт M1: OTA, recovery и EDL](docs/milestones/M1-report.md) · [Отчёт M2: RAM-only Linux](docs/milestones/M2-ram-bringup.md)
 - [Аппаратная спецификация](docs/hardware/overview.md)
 - [E-Ink: путь обновления и границы ABI](docs/reverse-engineering/eink-stack.md)
 - [Debian: оценка вариантов](docs/research/debian-feasibility.md) · [Mainline](docs/research/mainline-feasibility.md)
