@@ -1,30 +1,19 @@
-# KonOS
+# KontikiOS
 
-Исследование нативного Debian 13 ARM64 для ONYX BOOX Kon‑Tiki 2.
-Собственный `/init` и динамический Debian ARM64 проверены в QEMU;
-на читалке после RAM-пробы загрузился штатный Android. Нативный Debian
-на устройстве ещё не запущен.
+Открытая операционная система на базе нативного Debian GNU/Linux ARM64 для **ONYX BOOX Kon-Tiki 2** (Qualcomm SDM636, E-Ink `ED078KC2`).
 
-- [Документация реверс-инжиниринга](docs/reverse-engineering/README.md)
-- [Отчёт M0 и чеклист владельца](docs/milestones/M0-report.md)
-- [Отчёт M1: OTA, recovery и EDL](docs/milestones/M1-report.md) · [Отчёт M2: RAM-only Linux](docs/milestones/M2-ram-bringup.md)
-- [Аппаратная спецификация](docs/hardware/overview.md)
-- [E-Ink: путь обновления и границы ABI](docs/reverse-engineering/eink-stack.md)
-- [Debian: оценка вариантов](docs/research/debian-feasibility.md) · [Mainline](docs/research/mainline-feasibility.md)
-- [Архитектура](docs/architecture/proposed-architecture.md) · [Дорожная карта](docs/milestones/ROADMAP.md)
-- [Источники и журнал проб](docs/research/sources.md)
+> Нативный Debian на физическом устройстве ещё не запущен: проект находится на этапе hardware/EDL discovery и mainline Linux RAM-only bring-up.
 
-Сбор на Linux-хосте, при одном уже авторизованном устройстве:
+## Репозитории организации [`KontikiOS`](https://github.com/KontikiOS)
 
-```sh
-python3 tools/discovery/collect.py           # метаданные + конфигурация ядра
-python3 tools/discovery/collect.py --files   # дополнительно выбранные системные файлы (~120 МиБ)
-python3 tools/discovery/derive.py artifacts/raw/ИМЯ_СНИМКА artifacts/analysis/derived
-```
+- [`kontikios`](https://github.com/KontikiOS/kontikios) — архитектура ОС, дорожная карта, исследования совместимости и интеграция компонентов.
+- [`hw-discovery`](https://github.com/KontikiOS/hw-discovery) — спецификации железа, Device Tree, карта разделов, реверс-инжиниринг E-Ink/OTA и отчёты M0/M1.
+- [`edl-discovery`](https://github.com/KontikiOS/edl-discovery) — Qualcomm EDL (Sahara/Firehose), процедуры резервного копирования, валидация чтения/записи и инструкции аварийного входа.
+- [`kernel`](https://github.com/KontikiOS/kernel) — mainline Linux bring-up, конфигурации, DTS и инструментарий сборки RAM-only `boot.img`.
 
-Для точечного запуска: `--probe supplement`, `--probe dt-compatible`,
-`--file /system/framework/framework.jar`. Сбор пишет только в новый локальный
-каталог. Не передавайте сырые файлы и результаты декомпиляции третьим лицам.
+## Архитектура и исследования (в этом репозитории)
 
-Для [офлайн-анализа официального OTA](docs/research/sources.md#публичные-ссылки)
-есть отдельные `inspect_ota.py` и `inspect_boot.py`: они не вызывают ADB.
+- [Предлагаемая архитектура системы](docs/architecture/proposed-architecture.md)
+- [Дорожная карта (Roadmap)](docs/milestones/ROADMAP.md)
+- [Оценка вариантов Debian](docs/research/debian-feasibility.md)
+- [Внешние проекты](docs/research/external-projects.md) · [Источники](docs/research/sources.md) · [Открытые вопросы](docs/research/unknowns.md)
