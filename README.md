@@ -22,8 +22,8 @@ KontikiOS aims to replace Android with a clean, owner-controlled native Linux en
 > [!IMPORTANT]
 > **Current Status vs. Planned Vision:**
 > KontikiOS is **NOT** yet a runnable Debian OS on the physical device.
-> - **Verified today (`VERIFIED_DEVICE`):** Hardware/Android/OTA reverse engineering (`M0`/`M1`), Qualcomm EDL identification, full eMMC backup/verify + bounded 4 KiB write/restore validation (`edl-discovery`), and Linux `6.12` RAM-only early boot up to **`start_kernel` entry** on physical hardware (`kernel`), alongside Debian 13 `dash`/BusyBox `/init` execution in **QEMU `virt` only**.
-> - **Not yet working on physical hardware:** Mainline execution past `start_kernel` to `/init` (`diag-ng0-init-v4` trapped to `05c6:900e`), USB NCM networking on device, native Debian rootfs, E-Ink refresh driver (`ED078KH4`), touchscreen/frontlight/Hall cover drivers, power suspend, Wi-Fi/BT, `konctl`, and apps.
+> - **Verified on hardware (`VERIFIED_DEVICE`):** Linux 6.12 booted from RAM, ran `/init` as PID 1 and served HTTP over USB NCM in the `maskinit` probe (`kernel`). It returned automatically to stock Android. M0/M1 discovery, EDL backup and bounded write/restore were verified separately.
+> - **Not yet verified on physical hardware:** SSH, native Debian rootfs, E-Ink refresh (`ED078KH4`), touchscreen/frontlight/Hall cover drivers, suspend, Wi-Fi/BT, `konctl`, and apps. The Debian 13 `dash` smoke test ran in **QEMU `virt` only**.
 
 ---
 
@@ -43,7 +43,7 @@ KontikiOS aims to replace Android with a clean, owner-controlled native Linux en
 | [`KontikiOS/kontikios`](https://github.com/KontikiOS/kontikios) | System architecture, Debian compatibility, roadmap, and safety invariants | Active architecture & planning |
 | [`KontikiOS/hw-discovery`](https://github.com/KontikiOS/hw-discovery) | Hardware specs, DT census, partition map, OTA/E-Ink reverse engineering, M0/M1 tools | **M0 & M1 Complete** (`VERIFIED_DEVICE` / `VERIFIED_SOURCE`) |
 | [`KontikiOS/edl-discovery`](https://github.com/KontikiOS/edl-discovery) | Qualcomm Sahara/Firehose EDL tools, `QC_SDM636.bin` research, backup/verify, write validation | **Read, Backup & Bounded 4 KiB Write/Restore Verified** |
-| [`KontikiOS/kernel`](https://github.com/KontikiOS/kernel) | Experimental Linux `6.12` bring-up, review DTS, kernel config, RAM-boot probe builders | **M2 In Progress** (device `start_kernel` entry verified; `/init` blocked at `05c6:900e`) |
+| [`KontikiOS/kernel`](https://github.com/KontikiOS/kernel) | Experimental Linux `6.12` bring-up, review DTS, kernel config, RAM-boot probe builders | **Headless RAM boot verified** (`/init` + USB NCM/HTTP; SSH pending) |
 
 ---
 
@@ -53,8 +53,8 @@ KontikiOS aims to replace Android with a clean, owner-controlled native Linux en
 |---|---|---|
 | **M0 — Hardware Discovery** | Read-only ADB inventory, DT/sysfs/kernel config, static E-Ink/framework trace | **Done** (`hw-discovery`) |
 | **M1 & EDL Recovery** | Signed OTA verification, recovery rebuild, EDL Sahara/Firehose read, full backup, local write/restore test | **Read/Backup & Local Write/Restore Done** (`Full Device Restore` & PCB test points `UNVERIFIED`) (`edl-discovery`) |
-| **M2 — Headless RAM Probe** | Unsigned legacy v0 `fastboot boot`, reach `/init` PID 1 & USB NCM SSH with storage/panel disabled | **In progress:** Reached `start_kernel` entry on hardware (`26.26 s` return); full `/init` hit `05c6:900e` (`kernel`) |
-| **M3 — Stock / Mainline E-Ink & Input** | Resolve `ED078KH4` WBF/VCOM/HV power sequence (`MAX17135`/`TC358762`), grayscale refresh, `fts_ts`, `LM3630A`, Hall sensor | Planned (blocked by M2 & hardware HV review) |
+| **M2 — Headless RAM Probe** | Unsigned legacy v0 `fastboot boot`, reach `/init` PID 1 & USB NCM SSH with storage/panel disabled | **Verified on device:** PID 1 and HTTP over NCM; Android returned after the watchdog. SSH pending (`kernel`). |
+| **M3 — Stock / Mainline E-Ink & Input** | Resolve `ED078KH4` WBF/VCOM/HV power sequence (`MAX17135`/`TC358762`), grayscale refresh, `fts_ts`, `LM3630A`, Hall sensor | Planned; panel power sequence still needs hardware review |
 | **M4 — Power & Wireless** | Passive power baseline, real suspend/resume, Hall wake, `WCN3990` Wi-Fi/BT via `qrtr`/`rmtfs` | Planned |
 | **M5 — Mainline Platform Polish** | Complete SDM636 Kon-Tiki 2 DTS, standard Debian `systemd`/`udev`, USB dev mode | Planned |
 | **M6 — Release & `konctl`** | Fail-safe installer, cryptographic verification, non-GPT-altering rollback, stock restore verification | Blocked until recovery infrastructure & `Full Device Restore` are verified |
