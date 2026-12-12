@@ -1,17 +1,16 @@
-# Открытые вопросы и критерии закрытия
+# Open Research Questions & Closure Criteria
 
-Если не указано иначе, все ниже — **UNKNOWN**. Ни одна строка не разрешает
-менять устройство. `P0` — блокирует соответствующий следующий этап.
+Unless noted otherwise, items below are `UNKNOWN` or `UNVERIFIED`. `P0` items block corresponding downstream milestones.
 
-| Приоритет | Неизвестное | Доказательство, которое нужно получить |
+| Priority | Open Question | Required Verification Evidence |
 |---|---|---|
-| P0 | Восстановление этого экземпляра, loader acceptance, путь входа без Android/ABL | В [M1](../milestones/M1-report.md) вход из Android и выход кнопкой Power без programmer подтверждены. Нужен доверенный programmer или другой штатный путь чтения, короткие повторные чтения и проверка обеих GPT. Полное восстановление доказывать на запасной плате, не на единственном экземпляре. |
-| P0 | Хэши установленных `boot`/`recovery`, actual cmdline, `vbmeta`/anti-rollback/fuses, RAM boot recovery или изменённого образа | В [M1](../milestones/M1-report.md) прошёл RAM boot стокового boot; точный OTA recovery восстановлен офлайн, ramdisk и legacy BootSignature проверены. Нужны данные о live policy и безопасная RAM-проба. |
-| P0 | Привязка LUT к ED078KH4, выбор температурного интервала, VCOM и момент готовности scanout | [В WBF из подписанного OTA проверены 14 температурных интервалов](../reverse-engineering/eink-stack.md); live чтение denied. Установить фактически выбранный файл, ветку выбора интервала и защиту при ошибке; не читать `onyxconfig` целиком. |
-| P0 | Stock native EPD ABI, fb rgb offsets, ownership, markers/fences, init/blank/power order | Декомпиляция caller/callee или исходники, затем в разрешённом M3 только документированные методы и зафиксированный stop condition. Никакого перебора ioctl. |
-| P0 | Точные исходники kernel 4.4.194 + DT + ONYX patchset, toolchain/signing | Запрос соответствующего source archive с версией/сборкой; репродуцируемый diff и build artifacts. Если отказ — stock бинарник на короткий этап, mainline ветка долгосрочно. |
-| P1 | Native glibc/APT/sshd на 4.4, NCM gadget, user network groups | Отдельный smoke тест arm64, временный init, USB-only networking; stock PID 1/udev не обещаны. |
-| P1 | Deep sleep, wireless runtime PM, cover mapping и реальный wake | Измерить quiet baseline с отключённым USB, короткий permissions-approved event/counter trace, battery current vs external meter, verify no display race. |
-| P1 | WLAN/BT exact firmware, DSP and daemon dependency | Разрешённый inventory, firmware names and hashes без MAC/calibration; осознанное последовательное отключение зависимостей только на тестовом Debian. |
-| P2 | PCB revision, RAM chip/type, exact FocalTech IC, pack design, GPU sysfs, amp SKU, USB connector capability | Сервисная спецификация/BOM, allowed attributes или инженерная документация. Не устраивать разборку/HW tests для инвентаризации. |
-| P2 | Долгосрочный upstream ABI стабильной версии | Проверить board-specific changes и upstream acceptance; до этого версия дерева pin и отдельный набор regression tests. |
+| `P0` | Full device EDL recovery (`Full Device Restore`) & PCB `FORCE_USB_BOOT` pads | Read/backup + local 4 KiB write/restore are now `VERIFIED_DEVICE` in [`edl-discovery`](https://github.com/KontikiOS/edl-discovery). Full-partition unbrick (`erase`/`patch`/`boot`/`recovery`/`gpt`) and Kon-Tiki 2 PCB test points remain `UNVERIFIED`. |
+| `P0` | Mainline halt past `start_kernel` (`diag-ng0-init-v4` → `05c6:900e`) & hardware USB NCM | Apply upstream BSS fix [`363cd2b81cfd`](https://github.com/torvalds/linux/commit/363cd2b81cfdf706bbfc9ec78db000c9b1ecc552), isolate post-`start_kernel` trap (`ramoops`/`pstore`/watchdog), and confirm `/init` + USB NCM on device in [`kernel`](https://github.com/KontikiOS/kernel). |
+| `P0` | Active runtime E-Ink LUT selection (`ED078KH4`), VCOM, thermal branches, HV power sequence | OTA WBF (`284,075` B, `14` temp intervals) extracted in [`hw-discovery`](https://github.com/KontikiOS/hw-discovery/blob/main/docs/reverse-engineering/eink-stack.md); confirm runtime WBF choice, VCOM bounds, and safe sequence without blind HV writes. |
+| `P0` | Stock EPDC ioctl (`0x700c`/`0x700d`) struct layout, fb offsets, completion & ownership | Complete offline binary analysis of `epdc_ioctl` / `libsurfaceflinger` before any documented M3 trial. |
+| `P0` | Exact ONYX `4.4.194` kernel + DT source drop (`EPDC`, Hall, `LM3630A` patches) | Vendor GPL source request / matching source tree; fallback is pure mainline `6.12+` bring-up (`kernel`). |
+| `P1` | Real Debian `glibc`/APT/SSH behavior & non-root network GIDs | Run dynamic userspace smoke checks cleanly on device after M2 `/init` + USB NCM succeed. |
+| `P1` | Deep sleep (`XO` shutdown), Hall cover polarity/wake & battery draw | Measure quiet un-tethered battery draw, `wakeup_sources`, and cover GPIO polarity under safe PM config. |
+| `P1` | Exact `WCN3990` WLAN/BT firmware bundle, `qrtr`/`rmtfs` closure & HCI bus | Inventory non-personal firmware blobs & verify native `ath10k`/`btqca` + `pd-mapper` startup on test rootfs. |
+| `P2` | Physical PCB revision, DRAM IC, exact FocalTech SKU, audio amp SKU, USB3 wiring | Inspect via non-invasive service specs or hardware owner docs without speculative teardown. |
+| `P2` | Upstream Linux DTS & driver acceptance path | Track board diffs cleanly in [`KontikiOS/kernel`](https://github.com/KontikiOS/kernel) with offline regression tests. |

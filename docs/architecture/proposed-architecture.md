@@ -1,158 +1,52 @@
-# Предлагаемая архитектура KonOS
+# Proposed KontikiOS Architecture
 
-Архитектура ниже — проект, не готовая реализация. Инвариант сохранения —
-требование владельца; подтверждённые исходниками факты отмечены отдельно. Основания:
-[ED078KH4 и software EPDC](../hardware/display.md),
-[stock kernel constraints](../reverse-engineering/kernel.md),
-[похожие GlassineOS компоненты](../research/mainline-feasibility.md).
+> [!NOTE]
+> This document describes the **target OS design**, not an implemented system. Verified hardware/source facts are tagged explicitly alongside design plans. Supporting references: [Display Hardware](https://github.com/KontikiOS/hw-discovery/blob/main/docs/hardware/display.md), [Stock Kernel Constraints](https://github.com/KontikiOS/hw-discovery/blob/main/docs/reverse-engineering/kernel.md), and [Mainline Feasibility](https://github.com/KontikiOS/kernel/blob/main/docs/research/mainline-feasibility.md).
 
 ```text
-   подписанные штатные ступени PBL/XBL/ABL остаются нетронутыми
-                   │  сначала проверенный временный boot
-      initramfs + минимальный init + USB NCM/SSH bring-up
-                   │
-    Debian 13 ARM64 ext4 rootfs · APT · SSH key-only · persistent data отдельно
-                   │
-      Rust apps → damage/grayscale compositor → kon-epdd (panel owner)
-                     stock: verified SEPDC/fbdev ABI
-                     mainline: waveform engine → DRM link/power
-                   │
-     libinput/evdev + kon-powerd ← Hall, supplies, frontlight, thermal
-                   ↕
-          systemd-logind + inhibitors на поддерживаемом ядре
+  Stock signed PBL / XBL / ABL remain unmodified
+                     │  temporary fastboot boot probes first
+     initramfs + minimal /init + USB NCM/SSH bring-up
+                     │
+   Debian 13 ARM64 ext4 rootfs · APT · key-only SSH · separate persistent data
+                     │
+     Rust apps (kon-sdk / kon-apps) ─► compositor (KonRender) ─► kon-epdd (panel owner)
+                                         ├─ stock path: verified SEPDC/fbdev ABI
+                                         └─ mainline path: waveform engine ─► DRM link/PM
+                     │
+    libinput/evdev + kon-powerd ◄── Hall cover, battery, dual frontlight, thermal
+                     ↕
+         systemd-logind + delay inhibitors (supported kernel only)
 ```
 
-## Инвариант штатной загрузки и носителя
+## Boot Chain & Storage Invariant
 
-KonOS сохраняет неизменными заводские PBL, XBL, XBLBAK, ABL, Recovery,
-обе копии GPT и критические firmware-разделы, включая modem и калибровки.
-Это архитектурное требование, а не утверждение, что каждый компонент
-расположен в eMMC или доступен как раздел. Замена компонентов штатной
-цепочки загрузки вне scope, если не доказана конкретная техническая
-необходимость и владелец отдельно явно не согласовал исключение. Более
-строгие действующие запреты в [AGENTS.md](../../AGENTS.md) сохраняются;
-одно только архитектурное исключение не разрешает запись.
+KontikiOS preserves factory **PBL, XBL, XBLBAK, ABL, stock recovery, primary & backup GPTs**, and critical firmware partitions (`modem*`, `tz`, `rpm`, `hyp`, `pmic`, calibrations, `RPMB`). Bootloader replacement is out of scope unless technically proven necessary and explicitly approved by the owner under stricter safety controls ([AGENTS.md](../../AGENTS.md)).
 
-Для будущих сборок предусмотрены три отдельные конфигурации, пока это
-**план**, а не три реализованных или проверенных профиля:
+Planned kernel/image profiles (design targets, not three shipped builds):
 
-1. **RAM-only development:** без монтирования накопителя; по возможности
-   исключить поддержку block/MMC/SDHCI из ядра и отключить контроллеры в DT.
-   **VERIFIED_SOURCE:** текущий `tools/boot/mainline-probe.config` задаёт
-   `CONFIG_BLOCK=n` и `CONFIG_MMC=n`, а review-DTS отключает `sdhc_1` и
-   `sdhc_2`. Это свойства исходных файлов, не доказательство итоговой
-   конфигурации любого образа или состояния оборудования после загрузчика.
-2. **Read-only storage research:** отдельная конфигурация с доступом
-   только для чтения и принципом fail closed; фактическое чтение — лишь
-   согласованный малый набор после доказанного `/init` по AGENTS.md.
-   Не считать сам факт read-only режима разрешением на сбор данных.
-3. **Production:** отдельная конфигурация; способы размещения Debian и
-   допустимые области записи пока не определены. Любая постоянная запись
-   требует отдельного согласия, защищённые компоненты остаются неизменными.
+1. **RAM-only development:** Storage unmounted; block/MMC/SDHCI excluded (`CONFIG_BLOCK=n`, `CONFIG_MMC=n` in `kernel/tools/boot/mainline-probe.config`, `sdhc_1`/`sdhc_2` disabled in review DTS).
+2. **Read-only storage research:** Fail-closed read-only access strictly limited to approved small checks (GPTs, `boot`, `recovery`, `vbmeta`) after `/init` is proven.
+3. **Production:** Dedicated rootfs layout and recoverable update scheme TBD without mutating stock GPT or critical firmware partitions.
 
-### Исследование защиты критических диапазонов eMMC
+### Critical Storage Range Protection Research (`INFERRED`)
 
-**VERIFIED_SOURCE — Linux v6.12, не проверено на BOOX.** В
-[`block/blk-core.c`](https://github.com/torvalds/linux/blob/v6.12/block/blk-core.c)
-`blk_partition_remap()` переводит запрос раздела в адреса диска, а
-`submit_bio_noacct()` различает запись, discard, secure erase и write zeroes.
-Теоретически проверка в нижнем слое MMC/block может отклонять изменяющие
-запросы по абсолютным диапазонам физической области и тем самым охватывать
-и доступ через raw whole-disk, и разделы. Это **направление исследования**,
-не готовый патч и не гарантия конкретной точки перехвата.
+**`VERIFIED_SOURCE` (`Linux v6.12`, unverified on Kon-Tiki 2):** In [`block/blk-core.c`](https://github.com/torvalds/linux/blob/v6.12/block/blk-core.c), `blk_partition_remap()` translates partition offsets and `submit_bio_noacct()` handles writes, discard, secure erase, and write zeroes. A lower-layer MMC/block guard could theoretically enforce LBA range denials across raw disk and partitions, whereas userspace mounts/`ro` flags alone are bypassable via `CAP_SYS_ADMIN` `BLKROSET` ([`block/ioctl.c`](https://github.com/torvalds/linux/blob/v6.12/block/ioctl.c)) or `CAP_SYS_RAWIO` `MMC_IOC_CMD`/`MMC_IOC_MULTI_CMD` passthrough ([`drivers/mmc/core/block.c`](https://github.com/torvalds/linux/blob/v6.12/drivers/mmc/core/block.c)). Any future guard must deny by default, protect both GPTs and `boot0`/`boot1`/`RPMB` boundaries across all write/erase/ioctl paths, and pass VM regression tests before device use.
 
-Одного монтирования `ro`, прав на файлы устройств или флага read-only
-недостаточно как неизменяемой защиты от привилегированного пользователя:
-в [`block/ioctl.c`](https://github.com/torvalds/linux/blob/v6.12/block/ioctl.c)
-`BLKROSET` доступен с `CAP_SYS_ADMIN`, а `bio_check_ro()` в v6.12 при
-соответствующем запросе выдаёт предупреждение. В
-[`drivers/mmc/core/block.c`](https://github.com/torvalds/linux/blob/v6.12/drivers/mmc/core/block.c)
-есть отдельные `MMC_IOC_CMD`/`MMC_IOC_MULTI_CMD` с проверкой
-`CAP_SYS_RAWIO` и whole-device, а также отдельный путь RPMB. Поэтому
-проверка только обычных BIO или только имён разделов не закрывает все пути.
+## Safety, Recovery & Installation Gates
 
-Требования к возможной реализации:
+KontikiOS will **not** publish an end-user release installer until all safety requirements are proven on hardware:
 
-- По умолчанию запрещать запись на весь накопитель, пока не доказаны
-  идентичность устройства, область eMMC и проверенные границы; не доверять
-  только именам разделов или непроверенной GPT. Обе GPT и все критические
-  диапазоны защищать независимо от узла устройства; учитывать аппаратные
-  boot-области отдельно от пользовательской и не трогать RPMB.
-- Отклонять целиком любую пересекающую границу операцию и корректно
-  обрабатывать переполнение; исследовать все пути изменения, включая
-  raw write, discard, secure erase, write zeroes, passthrough/ioctl,
-  команды MMC и отдельные аппаратные области. Не считать запрет только
-  обычной записи достаточным. Флаг read-only — дополнительный слой.
-- Сначала тестировать на искусственном блочном устройстве в VM: запись
-  через диск и раздел, границы и пересечения, ошибочные диапазоны,
-  перечисленные операции и обходные ioctl, после чего независимо
-  проверить покрытие. Никаких записывающих тестов на BOOX без отдельного
-  разрешения. Политика в ядре не защищает от другой ОС, загрузчика,
-  firmware, замены ядра или низкоуровневых аппаратных путей.
-- Аппаратную write protection или её конфигурацию не применять в рамках
-  этого исследования: она может менять состояние устройства и требует
-  отдельной оценки обратимости и явного согласия владельца.
+- Preserve stock bootloader chain, recovery, GPTs, and critical firmware partitions.
+- Fail-safe pre-flight checks in future **`konctl`** Rust CLI: verify exact device/build identity, verified off-host backup, and abort on any mismatch or ambiguity.
+- Reproducible build artifacts with cryptographic provenance and hash manifests.
+- Recoverable rootfs updates and rollback designed **without changing stock GPT**, plus documented and hardware-tested full stock restoration (`Full Device Restore` — currently `UNVERIFIED`).
+- Do not enable permanent flashing tooling before full recovery infrastructure is validated.
 
-## Safety, Recovery & Installation
+## Userspace, Display & Power Subsystems (Planned)
 
-KonOS проектируется и для потенциального публичного распространения.
-Следующие требования обязательны для проектирования, но пока **не
-реализованы и не подтверждены на устройстве**:
-
-- Сохранять штатную цепочку загрузки и recovery, обе GPT и критические
-  firmware-разделы по инварианту выше. Предпочитать временные RAM-only
-  испытания; успешный `fastboot boot` не означает безопасную установку.
-- Установщик должен быть fail-safe: до любых изменений обязательно
-  проверить совместимость конкретного устройства и сборки, иметь
-  проверенный бэкап и план восстановления; при неизвестном состоянии,
-  ошибке проверки или неоднозначности — остановиться без записи.
-  Проверка бэкапа должна включать целостность и пригодность для
-  восстановления; чувствительные образы остаются приватными.
-- Обеспечить воспроизводимые firmware/build-артефакты и криптографическую
-  проверку их целостности и происхождения; самостоятельно рассчитанный
-  хэш без доверенного источника не подтверждает подлинность.
-- Защищать критические области накопителя, включая raw-доступ, с учётом
-  ограничений исследования выше. Обновления должны быть восстанавливаемы;
-  отдельно исследовать rollback Debian rootfs **без изменения заводской
-  GPT**, не предполагая, что подходящая схема уже существует.
-- Документировать возврат stock и проверить его на подходящем устройстве
-  и с соответствующими разрешениями. Публичный стабильный релиз не
-  выпускать до проверки инфраструктуры восстановления и установщика,
-  включая сбои и прерванные операции.
-- В перспективе исследовать Rust CLI `konctl` для безопасной установки,
-  диагностики, резервного копирования, временной загрузки и восстановления.
-  Это не разрешение на реализацию или запись и не замена проверенного
-  протокола восстановления.
-
-- Первый userspace headless, ARM64 baseline, offline reproducible Debian
-  rootfs (signed APT sources с фиксированным snapshot, pinned recipe и checksums).
-  На stock временный `/init`, proc/sys/tmpfs, строго необходимый `/dev` и
-  firmware. Debian systemd/udev — на пересобранном совместимом или mainline
-  ядре. Не считать удалённую сборку ABL частью первого образа.
-- Один владелец панели. CPU renderer сначала; вершина протокола — размеры
-  damage, intent (`text`, `animation`, `clean`) и presentation completion,
-  а не Android enum/магические ioctl в приложениях. Все координаты проверяются,
-  очередь bounded, oversized requests rejected. Пробовать rate limit, GC/ghost
-  budget, partial coalescing и полное обновление по явно измеряемым критериям.
-  Выбор modes зависит от panel-specific LUT и thermal bounds; fail closed
-  при неправильном/неизвестном waveform, отсутствии temp или отказе timing.
-  Никаких default writes VCOM. GPU — оптимизация после корректного CPU path.
-- `kon-powerd`: двухканальный frontlight с безопасными лимитами и восстановлением
-  состояния после resume, Hall event adapter с debounce/dedup, координация
-  выключения idle Wi‑Fi/BT средствами нативных драйверов, battery thresholds.
-  Приложения сохраняют состояние атомарно; краткие delay inhibitors для
-  flush/EPD quiesce. `logind` получает один semantic lid action, избегать
-  второго suspend по power key. Убедиться, что вывод завершён/обесточен
-  безопасным способом до suspend; повторная инициализация при resume.
-- Development mode: SSH только по изолированному USB link/key-only,
-  видимое временное отключение автосна, по таймеру или решению пользователя.
-  Battery mode: без постоянно активного gadget/Wi‑Fi по умолчанию;
-  тестировать `open→wake` и восстановление сетевого сеанса отдельно.
-- Не требовать Android/Binder у приложений KonOS. Compatibility layer для
-  одного устройства — ограниченный Bionic sidecar только как осознанное
-  исключение M3/M4, с IPC, минимальными правами и планом удаления.
-- Офлайн recipe выпускает manifest и hashes для kernel/config/DTB/ramdisk/rootfs.
-  Firmware и калибровки извлекаются по прозрачному allowlist из законно
-  полученного точного образа/владельческого устройства, не распространяются;
-  журнал/секреты/индивидуальные файлы не входят в сборку. Не делать installer
-  до подтверждённого плана восстановления и отдельной машины для destructive tests.
+- **Headless Debian 13 ARM64 baseline:** Offline reproducible rootfs (`mmdebstrap` + signed APT snapshot, pinned digests). On stock `4.4.194` (lacking `DEVTMPFS`/`FHANDLE`), run minimal BusyBox `/init`; target `systemd`/`udev` only on mainline `6.12+`.
+- **`kon-display` / `kon-epdd` & `KonRender`:** Single panel owner; CPU renderer first. Compositor protocol uses damage rects, update intent (`text`, `animation`, `clean`), and completion fences rather than raw vendor ioctls. Bounded queues, panel-verified LUT/thermal ranges, fail-closed on missing temperature/waveform, zero blind VCOM writes.
+- **`kon-powerd`:** Dual-channel (`white`/`warm`) frontlight limits & resume restore, Hall cover debounce bridging to one clean lid action for `systemd-logind`, idle radio teardown, atomic app state saves with short flush delay inhibitors.
+- **Connectivity & sync:** Dev SSH over isolated key-only USB gadget link (with explicit wake inhibit); battery mode disables active gadget/Wi-Fi by default. Future **`kon-sync` (`KonSync`)** provides manual-by-default open self-hosted library sync without cloud lock-in.
+- **No Android/Binder dependency:** Applications use `kon-sdk` (`KonSDK`) / native Linux APIs; any narrow Bionic compatibility shim during transition is an explicit temporary isolation layer only.

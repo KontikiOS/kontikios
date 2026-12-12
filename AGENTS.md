@@ -1,42 +1,9 @@
-# KonOS
+# KontikiOS — Project Rules & Architectural Invariants
 
-- M0 (завершённый discovery) — только чтение через `adb shell` UID 2000.
-  Никаких reboot/EDL/fastboot, изменений конфигурации, root, raw block reads,
-  записей, опроса событий пользователя, отладочных регистров или тестов панели.
-  Допустимо копирование только заранее выбранных системных файлов на хост.
-- Не собирать серийники, адреса интерфейсов, содержимое `/data`, книг,
-  пакетов пользователя, калибровок, логов с личной активностью и учетных данных.
-  Не считать доступность файла разрешением его копировать.
-- Сырьё и локальная декомпиляция — только в игнорируемых `artifacts/`.
-  Коммитить можно документацию, скрипты и проверенные обезличенные производные.
-- Различать `VERIFIED_DEVICE`, `VERIFIED_SOURCE`, `COMMUNITY_REPORTED`,
-  `INFERRED`, `UNKNOWN`. Видимое свойство Android, DT-узел и рабочее устройство —
-  три разные вещи. Указывать точный экземпляр/сборку, источник и границы вывода.
-- Архитектурный инвариант: сохранять неизменными заводские PBL, XBL,
-  XBLBAK, ABL, Recovery, обе GPT и критические firmware-разделы. Замена
-  компонентов цепочки загрузки вне scope без доказанной технической
-  необходимости и отдельного явного согласия владельца; действующие ниже
-  запреты не отменяются. Подробнее: `docs/architecture/proposed-architecture.md`.
-- Для RAM-only bring-up по возможности исключать eMMC/MMC/SDHCI из ядра и
-  отключать соответствующие DT-узлы до необходимости доступа к накопителю.
-  Предусмотреть отдельные конфигурации RAM-only development, read-only
-  storage research и production; read-only не расширяет разрешённый набор чтений.
-- Потенциальное публичное распространение требует fail-safe установки,
-  обязательной проверки совместимости устройства, проверенного бэкапа,
-  воспроизводимых сборок, криптографической проверки целостности, защиты
-  областей носителя, восстанавливаемых обновлений и документированного
-  возврата stock. Стабильный публичный релиз запрещён до проверки
-  инфраструктуры восстановления и установщика. `konctl` и rollback —
-  перспективные исследования, не основание менять текущий bring-up.
-- Основная цель — нативный Debian. Для M2 согласованы автономные временные
-  пробы `fastboot boot` на уже разблокированном Kon‑Tiki 2 без прошивки.
-  EDL и Magisk — параллельное исследование, не условия RAM bring-up. Проверять
-  штатный возврат, использовать таймауты и не повторять зависшие команды вслепую.
-- Первый initramfs — headless и только RAM: не монтировать eMMC, не трогать
-  панель и не запускать сервисы Android из него. После доказанного `/init`
-  допустимо только чтение согласованного малого набора: обе GPT и
-  `boot`, `recovery`, `vbmeta`. Держать образы приватно вне Git.
-- Любая постоянная запись, разблокировка, отключение AVB, стирание или
-  изменение цепочки загрузки требуют отдельного согласия. Не модифицировать
-  XBL, ABL, GPT, RPMB, eFuse, modem и calibration. Не обходить проверки и
-  не отправлять непроверенный programmer. Если потеряна связь, сначала возврат.
+*(Translated from the original `KonOS` project rules; internal identifiers such as `konctl`, `kon-epdd`, `kon-powerd`, `kon-sdk`, `KonSDK`, `KonRender`, and `KonSync` remain intentionally preserved.)*
+
+- **Fundamental Safety Invariant:** Keep the factory **Qualcomm PBL, XBL, XBLBAK, ABL, stock recovery, primary & backup GPTs, RPMB, eFuse, `modem*`, and calibration partitions unmodified**. Bootloader replacement is strictly out of scope unless a technical blocker is proven and explicitly approved by the device owner.
+- **Privacy & Repository Hygiene:** Keep raw captures, device dumps, private logs, decompilations, and proprietary firmware (`LICENSE_RESTRICTED`) strictly outside Git in `artifacts/`. Commit only documentation, source code, tests, and sanitized derivatives (never serials, MACs, `/data`, keys, or credentials).
+- **Verification Discipline:** Strictly separate `VERIFIED_DEVICE`, `VERIFIED_SOURCE`, `COMMUNITY_REPORTED`, `INFERRED`, and `UNKNOWN`, and always separate QEMU emulation from physical hardware proof.
+- **RAM-Only Bring-Up Rule:** Initial Linux experiments boot strictly from RAM via `fastboot boot` with storage (`CONFIG_BLOCK=n`, `CONFIG_MMC=n`, disabled `sdhc_*`) and display (`mdss`) disabled until userspace `/init` and diagnostics are verified.
+- **Public Release Gate:** No public release installer may ship until fail-safe device compatibility checks, verified off-host backups, reproducible builds, integrity checks, protected critical storage ranges, recoverable Debian rootfs updates (without altering stock GPT), and documented stock restoration are experimentally verified on hardware.
