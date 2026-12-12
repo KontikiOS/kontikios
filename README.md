@@ -63,4 +63,7 @@ Detailed documentation: [Proposed Architecture](docs/architecture/proposed-archi
 
 ## Licensing
 
-Original architecture documents and notes in `KontikiOS/kontikios` do not yet carry a repository-wide `LICENSE` file (owner decision pending; `MIT` or `CC-BY-SA-4.0` is recommended for documentation). Individual subsystem repositories follow their component requirements (e.g. `GPL-2.0-only` on Linux DTS in `KontikiOS/kernel`).
+Original documentation in `KontikiOS/kontikios` is licensed under
+**CC-BY-SA-4.0**; see [`LICENSE`](LICENSE). Third-party works and firmware are
+not relicensed by this notice. Kernel DTS/config and host utilities are
+licensed separately in their respective repositories.

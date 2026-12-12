@@ -33,6 +33,12 @@ Planned kernel/image profiles (design targets, not three shipped builds):
 
 **`VERIFIED_SOURCE` (`Linux v6.12`, unverified on Kon-Tiki 2):** In [`block/blk-core.c`](https://github.com/torvalds/linux/blob/v6.12/block/blk-core.c), `blk_partition_remap()` translates partition offsets and `submit_bio_noacct()` handles writes, discard, secure erase, and write zeroes. A lower-layer MMC/block guard could theoretically enforce LBA range denials across raw disk and partitions, whereas userspace mounts/`ro` flags alone are bypassable via `CAP_SYS_ADMIN` `BLKROSET` ([`block/ioctl.c`](https://github.com/torvalds/linux/blob/v6.12/block/ioctl.c)) or `CAP_SYS_RAWIO` `MMC_IOC_CMD`/`MMC_IOC_MULTI_CMD` passthrough ([`drivers/mmc/core/block.c`](https://github.com/torvalds/linux/blob/v6.12/drivers/mmc/core/block.c)). Any future guard must deny by default, protect both GPTs and `boot0`/`boot1`/`RPMB` boundaries across all write/erase/ioctl paths, and pass VM regression tests before device use.
 
+**Acceptance criteria for a future guard** ([original design notes](https://github.com/KontikiOS/kontikios/blob/c807ef17dd1f40b5d86fe4f6a127c7eca4e47892/docs/architecture/proposed-architecture.md#L55-L94)):
+
+- Deny writes until device identity, eMMC hardware area and absolute sector bounds are verified independently of partition names or an untrusted GPT. A sector number on `boot0` is not the same address as that sector on the user area. Keep RPMB out of scope.
+- Reject the **entire** request on arithmetic overflow, unknown operation or any overlap with a protected range. Test both sides of each boundary, including requests that start outside it, through whole-disk, partition and passthrough paths on a synthetic disk in a VM.
+- A kernel policy cannot constrain another OS, a bootloader or firmware. Do not change hardware write protection as part of this research.
+
 ## Safety, Recovery & Installation Gates
 
 KontikiOS will **not** publish an end-user release installer until all safety requirements are proven on hardware:
@@ -42,6 +48,8 @@ KontikiOS will **not** publish an end-user release installer until all safety re
 - Reproducible build artifacts with cryptographic provenance and hash manifests.
 - Recoverable rootfs updates and rollback designed **without changing stock GPT**, plus documented and hardware-tested full stock restoration (`Full Device Restore` — currently `UNVERIFIED`).
 - Do not enable permanent flashing tooling before full recovery infrastructure is validated.
+
+The [EDL experiment](https://github.com/KontikiOS/edl-discovery/blob/main/EDL_RECOVERY_REPORT.md) verified restoration of **4 KiB in one partition** on one unit. It did not test a full restore or recovery after power loss. Before a stable public release, validate the installer and recovery procedure on suitable hardware, including interrupted updates, and show that the backup can actually restore the target build. A checksum alone cannot establish that.
 
 ## Userspace, Display & Power Subsystems (Planned)
 
