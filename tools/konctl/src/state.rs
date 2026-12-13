@@ -73,6 +73,11 @@ impl SlotState {
         let mut payload_lines = String::new();
 
         for line in text.lines() {
+            if crc_hex.is_some() {
+                return Err(KonctlError::StateError(
+                    "unexpected trailing data after crc32".into(),
+                ));
+            }
             if let Some(v) = line.strip_prefix("crc32=") {
                 crc_hex = Some(v.to_string());
                 continue;
@@ -80,27 +85,46 @@ impl SlotState {
             payload_lines.push_str(line);
             payload_lines.push('\n');
             if let Some(v) = line.strip_prefix("seq=") {
+                if seq.is_some() {
+                    return Err(KonctlError::StateError("duplicate seq".into()));
+                }
                 seq = v.parse::<u64>().ok();
             } else if let Some(v) = line.strip_prefix("active=") {
+                if active.is_some() {
+                    return Err(KonctlError::StateError("duplicate active".into()));
+                }
                 active = match v {
                     "A" => Some(Slot::A),
                     "B" => Some(Slot::B),
                     _ => None,
                 };
             } else if let Some(v) = line.strip_prefix("fallback=") {
+                if fallback.is_some() {
+                    return Err(KonctlError::StateError("duplicate fallback".into()));
+                }
                 fallback = match v {
                     "A" => Some(Slot::A),
                     "B" => Some(Slot::B),
                     _ => None,
                 };
             } else if let Some(v) = line.strip_prefix("try_count=") {
-                try_count = v.parse::<u8>().ok();
+                if try_count.is_some() {
+                    return Err(KonctlError::StateError("duplicate try_count".into()));
+                }
+                try_count = v.parse::<u8>().ok().filter(|&n| n <= DEFAULT_TRY_COUNT);
             } else if let Some(v) = line.strip_prefix("healthy=") {
+                if healthy.is_some() {
+                    return Err(KonctlError::StateError("duplicate healthy".into()));
+                }
                 healthy = match v {
                     "1" => Some(true),
                     "0" => Some(false),
                     _ => None,
                 };
+            } else {
+                return Err(KonctlError::StateError(format!(
+                    "unexpected slot state line '{line}'"
+                )));
             }
         }
 
@@ -150,8 +174,12 @@ impl SlotState {
                 "target update slot must be the inactive slot".into(),
             ));
         }
+        let next_seq = self
+            .seq
+            .checked_add(1)
+            .ok_or_else(|| KonctlError::StateError("slot state seq overflow".into()))?;
         Ok(Self {
-            seq: self.seq + 1,
+            seq: next_seq,
             active_slot: target,
             fallback_slot: self.active_slot,
             try_count: DEFAULT_TRY_COUNT,

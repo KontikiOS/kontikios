@@ -403,4 +403,96 @@ mod tests {
         assert_eq!(confirmed.active_slot, Slot::B);
         assert_eq!(confirmed.try_count, 0);
     }
+
+    #[test]
+    fn test_negative_and_fuzz_parsers() {
+        // 1. Tampered GPT layout renamed to "userdata" must be rejected by allowlist
+        let mut fake_gpt = kontiki2_reference_gpt();
+        fake_gpt.partitions[0].name = "userdata".into(); // LBA 131072.. (actually xbl!)
+        assert!(matches!(
+            check_write_allowlist(
+                WriteProfile::Phase1UserdataOnly,
+                WriteRequest {
+                    area: HardwareArea::UserDataArea,
+                    start_lba: 131_072,
+                    sector_count: 8,
+                },
+                &fake_gpt,
+            ),
+            Err(KonctlError::GptInvalid(_))
+        ));
+
+        // 2. Integer underflow/overflow edge cases in parse_gpt (must return Err, never panic)
+        assert!(parse_gpt(&[0u8; 34 * 512], None, 0).is_err());
+        assert!(parse_gpt(&[0u8; 34 * 512], None, 67).is_err());
+        assert!(parse_gpt(&[], None, 61_071_360).is_err());
+
+        // 3. Manifest path traversal and duplicates
+        let zero_sha = "0".repeat(64);
+        assert!(parse_manifest_tsv(&format!("../evil\t10\t{zero_sha}\n")).is_err());
+        assert!(parse_manifest_tsv(&format!("/etc/passwd\t10\t{zero_sha}\n")).is_err());
+        assert!(parse_manifest_tsv(&format!("boot.img\t10\t{zero_sha}\nboot.img\t10\t{zero_sha}\n")).is_err());
+        assert!(parse_manifest_tsv(&format!("RPMB_dump\t10\t{zero_sha}\n")).is_err());
+
+        // 4. SlotState negative inputs (duplicate keys, trailing data, out-of-range try_count)
+        let dup_seq = "seq=1\nseq=2\nactive=A\nfallback=A\ntry_count=0\nhealthy=1\ncrc32=00000000\n";
+        assert!(SlotState::parse(dup_seq.as_bytes()).is_err());
+        let valid_raw = String::from_utf8(SlotState::initial_a().serialize()).unwrap();
+        let trailing = format!("{valid_raw}extra=1\n");
+        assert!(SlotState::parse(trailing.as_bytes()).is_err());
+        let mut high_try = SlotState::initial_a();
+        high_try.try_count = 99;
+        assert!(SlotState::parse(&high_try.serialize()).is_err());
+
+        // 5. Deterministic PRNG fuzzing (SplitMix64) over GPT, SlotState, and TSV manifest parsers
+        let mut seed: u64 = 0x4b4f_4e54_494b_4932;
+        let next_u64 = |s: &mut u64| -> u64 {
+            *s = s.wrapping_add(0x9e37_79b9_7f4a_7c15);
+            let mut z = *s;
+            z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+            z ^ (z >> 31)
+        };
+
+        let ref_gpt = kontiki2_reference_gpt();
+        let (base_p, base_b) = build_synthetic_gpt(&ref_gpt);
+
+        for case in 0..500u64 {
+            // Mutate random bytes in synthetic GPT primary & backup
+            let mut p = base_p.clone();
+            let mut b = base_b.clone();
+            let mutations = (next_u64(&mut seed) % 8) + 1;
+            for _ in 0..mutations {
+                let idx_p = (next_u64(&mut seed) as usize) % p.len();
+                p[idx_p] ^= (next_u64(&mut seed) & 0xff) as u8 | 1;
+                let idx_b = (next_u64(&mut seed) as usize) % b.len();
+                b[idx_b] ^= (next_u64(&mut seed) & 0xff) as u8 | 1;
+            }
+            let _ = parse_gpt(&p, Some(&b), ref_gpt.total_sectors);
+            let _ = parse_gpt(&p[..(next_u64(&mut seed) as usize) % p.len()], None, next_u64(&mut seed));
+
+            // Arbitrary byte/UTF-8 fuzzing on SlotState and TSV parsers
+            let len = ((next_u64(&mut seed) % 256) + 1) as usize;
+            let mut raw = vec![0u8; len];
+            for byte in &mut raw {
+                *byte = (next_u64(&mut seed) & 0xff) as u8;
+            }
+            let _ = SlotState::parse(&raw);
+            let s = String::from_utf8_lossy(&raw);
+            let _ = parse_manifest_tsv(&s);
+
+            // Random LBA / count fuzzing against WriteAllowlist
+            let r = WriteRequest {
+                area: HardwareArea::UserDataArea,
+                start_lba: next_u64(&mut seed),
+                sector_count: next_u64(&mut seed),
+            };
+            if let Ok(part) = check_write_allowlist(WriteProfile::Phase2SplitSystem, r, &ref_gpt) {
+                assert!(part == "system" || part == "userdata" || part == "boot");
+                let end = r.start_lba.checked_add(r.sector_count).unwrap() - 1;
+                assert!(end <= ref_gpt.last_usable_lba);
+            }
+            let _ = case;
+        }
+    }
 }

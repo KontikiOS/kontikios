@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 KontikiOS contributors
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
-use std::path::Path;
+use std::path::{Component, Path};
 
 use crate::device::{
     KonctlError, KONTIKI2_BOOT_HW_PART_BYTES, KONTIKI2_SECTOR_SIZE, KONTIKI2_TOTAL_SECTORS,
@@ -30,6 +30,7 @@ pub const REQUIRED_BACKUP_FILES: &[(&str, u64)] = &[
 
 pub fn parse_manifest_tsv(text: &str) -> Result<Vec<BackupEntry>, KonctlError> {
     let mut entries = Vec::new();
+    let mut seen = HashSet::new();
     for (lineno, raw) in text.lines().enumerate() {
         let line = raw.trim();
         if line.is_empty() || line.starts_with('#') {
@@ -43,10 +44,33 @@ pub fn parse_manifest_tsv(text: &str) -> Result<Vec<BackupEntry>, KonctlError> {
             )));
         }
         let name = cols[0].trim();
-        if name.contains("rpmb") {
+        if name.is_empty() {
+            return Err(KonctlError::BackupInvalid(format!(
+                "manifest line {}: empty artifact path",
+                lineno + 1
+            )));
+        }
+        let rel = Path::new(name);
+        if rel.is_absolute()
+            || rel
+                .components()
+                .any(|c| matches!(c, Component::ParentDir | Component::RootDir | Component::Prefix(_)))
+        {
+            return Err(KonctlError::BackupInvalid(format!(
+                "manifest line {}: path traversal or absolute path '{name}' forbidden",
+                lineno + 1
+            )));
+        }
+        if name.to_ascii_lowercase().contains("rpmb") {
             return Err(KonctlError::BackupInvalid(
                 "RPMB cannot be cloned or included in portable backups".into(),
             ));
+        }
+        if !seen.insert(name.to_string()) {
+            return Err(KonctlError::BackupInvalid(format!(
+                "manifest line {}: duplicate artifact '{name}'",
+                lineno + 1
+            )));
         }
         let size: u64 = cols[1].trim().parse().map_err(|_| {
             KonctlError::BackupInvalid(format!("manifest line {}: invalid byte size", lineno + 1))

@@ -2,7 +2,7 @@
 // Copyright (c) 2026 KontikiOS contributors
 
 use crate::device::KonctlError;
-use crate::gpt::GptTable;
+use crate::gpt::{verify_kontiki2_layout, GptTable};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HardwareArea {
@@ -54,6 +54,8 @@ pub fn check_write_allowlist(
             "active profile is ReadOnly; all writes denied".into(),
         ));
     }
+    // Reject tampered or renamed GPT layouts before checking any LBA spans.
+    verify_kontiki2_layout(gpt)?;
     if req.sector_count == 0 {
         return Err(KonctlError::AllowlistDenied(
             "zero-sector write request rejected".into(),
