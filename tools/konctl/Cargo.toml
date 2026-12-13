@@ -1,0 +1,6 @@
+[package]
+name = "konctl"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Offline verification, preflight, write-allowlist, and rollback prototype for KontikiOS on ONYX BOOX Kon-Tiki 2"
