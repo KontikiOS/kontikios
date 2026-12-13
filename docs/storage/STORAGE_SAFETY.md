@@ -1,7 +1,7 @@
 # KontikiOS — Read-Only eMMC Protection & Storage Safety Architecture
 
 > [!IMPORTANT]
-> **Verification boundary:** All Linux `6.12` kernel internals cited below are **`VERIFIED_SOURCE`** against the local Linux `6.12.0` tree (`drivers/mmc/core/*`, `block/*`, `fs/ext4/super.c`). Hardware storage observations (`DX68MB` eMMC, 48 GPT partitions, `boot0`/`boot1` all-zero, `rawdump` 4 KiB EDL persistence) are **`VERIFIED_DEVICE`** from M0/M1/EDL research. The `CONFIG_MMC_RO_GUARD` kernel patch has **not** yet been run on the physical Kon-Tiki 2 hardware (`UNVERIFIED` on device).
+> **Verification boundary:** All Linux `6.12` kernel internals cited below are **`VERIFIED_SOURCE`** against the local Linux `6.12.0` tree (`drivers/mmc/core/*`, `block/*`, `fs/ext4/super.c`). Hardware storage observations (`DX68MB` eMMC, 48 GPT partitions, `boot0`/`boot1` all-zero, `rawdump` 4 KiB EDL persistence) are **`VERIFIED_DEVICE`** from M0/M1/EDL research. The hardened `CONFIG_MMC_RO_GUARD` kernel patch has been **compiled (`LLVM=1`) and verified in QEMU 11.1.4 `virt` against a read-write virtual eMMC (`boot0`/`boot1`/`RPMB` + dirty `ext4`) with bit-exact backing-image preservation**, but has **not** yet been run on the physical Kon-Tiki 2 hardware (`UNVERIFIED` on device).
 
 ---
 
@@ -42,7 +42,7 @@ Treating `mount -o ro` (or userspace `blockdev --setro`) as a guarantee against 
 
 ## 2. Fail-Closed Read-Only Architecture (`CONFIG_MMC_RO_GUARD`)
 
-To eliminate all software write paths during initial eMMC bring-up and read-only inspection, KontikiOS adds an explicit kernel patch (`0001-mmc-add-fail-closed-read-only-guard.patch` in `KontikiOS/kernel`) controlled by `CONFIG_MMC_RO_GUARD`, `CONFIG_MMC_RO_GUARD_DEFAULT=y`, and read-only module parameter `mmc_core.ro_guard` (sysfs mode `0444`, immutable after boot).
+To eliminate all software write paths during initial eMMC bring-up and read-only inspection, KontikiOS adds an explicit kernel patch (`0001-mmc-add-fail-closed-read-only-guard.patch` in `KontikiOS/kernel`) controlled by `CONFIG_MMC_RO_GUARD`, `CONFIG_MMC_RO_GUARD_DEFAULT=y`, `CONFIG_MMC_RO_GUARD_LOCKED=y`, and `mmc_core.ro_guard` (sysfs mode `0444`, backed by upstream `param_ops_bool_enable_only` so neither sysfs writes nor kernel command-line `mmc_core.ro_guard=0` can disable it when locked).
 
 ### Defense Matrix
 
@@ -50,13 +50,17 @@ To eliminate all software write paths during initial eMMC bring-up and read-only
 |---|---|---|
 | Normal block writes (`O_WRONLY`/`O_RDWR`, `dd`, `mkfs`) | `md->read_only = 1` + `set_disk_ro(md->disk, 1)` (`GD_READ_ONLY`), rejecting `BLK_OPEN_WRITE` with `-EROFS` in `mmc_blk_open()`, plus `REQ_OP_WRITE` blocked in `mmc_blk_mq_issue_rq()` (`BLK_STS_IOERR`). | MMC block + request queue |
 | `BLKROSET(0)` (`CAP_SYS_ADMIN`) | Implements `mmc_bdops.set_read_only = mmc_blk_set_read_only`, returning `-EPERM` if `ro_guard` is active and `!ro`. | Block ioctl |
-| Sysfs `force_ro=0` | `force_ro_store()` returns `-EROFS` when `mmc_ro_guard_active() && !set`. | MMC sysfs |
+| Sysfs `force_ro=0` & `ro_guard=0` (`chmod` / cmdline) | `force_ro_store()` returns `-EROFS`; `ro_guard` uses `0444` (`mattr.store = NULL` in `kernel/params.c`) + `param_ops_bool_enable_only` (`-EROFS` on `mmc_core.ro_guard=0`) + `CONFIG_MMC_RO_GUARD_LOCKED`. (`force_ro` reads `0` because `force_ro_show()` computes `get_disk_ro() ^ md->read_only`; `/sys/block/mmcblk0/ro` reads `1`.) | MMC sysfs + module params |
 | Sysfs `ro_lock_until_next_power_on` (`BOOT_WP`) | `power_ro_lock_store()` returns `-EPERM` when `mmc_ro_guard_active()`, preventing accidental `EXT_CSD[173]` boot write-protect programming. | MMC sysfs |
-| Discard / TRIM / Secure Erase / Write Zeroes | `mmc_alloc_disk()` skips `mmc_queue_setup_discard()` when `mmc_ro_guard_active()` (`max_hw_discard_sectors = 0`, `max_secure_erase_sectors = 0`, `max_write_zeroes_sectors = 0`), clears `BLK_FEAT_WRITE_CACHE | BLK_FEAT_FUA`, and `mmc_blk_mq_issue_rq()` blocks all non-`REQ_OP_READ` requests. | MMC queue + request dispatch |
+| Discard / TRIM / Secure Erase / Write Zeroes | `mmc_alloc_disk()` skips `mmc_queue_setup_discard()` (`max_hw_discard_sectors = 0`, `max_secure_erase_sectors = 0`, `max_write_zeroes_sectors = 0`), clears `BLK_FEAT_WRITE_CACHE | BLK_FEAT_FUA`, `mmc_erase()` returns `-EPERM`, and `mmc_blk_mq_issue_rq()` blocks all non-`REQ_OP_READ` requests. | MMC queue + core |
 | Raw `MMC_IOC_CMD`, `MMC_IOC_MULTI_CMD`, RPMB chardev & `rpmb_dev` | `mmc_blk_ioctl_cmd()`, `mmc_blk_ioctl_multi_cmd()`, `mmc_rpmb_ioctl()`, and `mmc_route_rpmb_frames()` return `-EPERM` immediately when `mmc_ro_guard_active()`. | MMC ioctl + RPMB |
-| `EXT_CSD` init `CMD6` writes | `mmc_init_card()` skips `EXT_CSD_HPI_MGMT` and `EXT_CSD_CACHE_CTRL` switches when `mmc_ro_guard_active()`. | MMC core |
+| `EXT_CSD` init `CMD6`, `bkops`, `sanitize` & protocol requests | `mmc_init_card()` skips `HPI_MGMT`/`CACHE_CTRL`; `mmc_run_bkops()` returns; `mmc_sanitize()` returns `-EPERM`; `__mmc_switch()` enforces a strict volatile-only `EXT_CSD` allowlist (`PART_CONFIG` non-volatile bits `[7:3]` preserved); and `mmc_mrq_prep()` blocks `MMC_DATA_WRITE` (except `MMC_BUS_TEST_W`) and all write/erase/lock/CQE-write/vendor opcodes across both standard and CQE paths. | MMC core + protocol prep |
 | Filesystem journal replay (`ext4`) | With `GD_READ_ONLY` enforced at block layer, `ext4_load_journal()` sets `really_read_only = 1` and refuses dirty-journal mounts with `-EROFS` unless explicit `-o ro,noload` is passed. | VFS / `ext4` |
 | Automatic mounting & `fsck` | Read-only probe initramfs/systemd boot uses `systemd.gpt_auto=0` kernel parameter, masks `systemd-gpt-auto-generator` / `systemd-fsck@.service`, keeps `/etc/fstab` free of eMMC entries, and omits `udisks2`/`usbmount`. | Boot cmdline + userspace |
+
+### QEMU Virtual eMMC Verification (`11.1.4`, Emulation Only)
+- Executed `tools/boot/test_emmc_ro_qemu.sh` in `KontikiOS/kernel` (`-machine virt,gic-version=3 -device sdhci-pci -device emmc,drive=emmc0,boot-partition-size=4194304,rpmb-partition-size=4194304`) with a **read-write** `44 MiB` backing file (`boot0`, `boot1`, `RPMB`, GPT, and dirty `ext4` journal `EXT4_FEATURE_INCOMPAT_RECOVER`) and cmdline `mmc_core.ro_guard=0`.
+- Confirmed `konos-emmc-ro-guard-verified`: cmdline disable rejected, reads succeeded, `O_WRONLY`/`O_RDWR`, `BLKROSET(0)`, `BLKDISCARD`/`BLKSECDISCARD`/`BLKZEROOUT`, `chmod`+write on `ro_guard`, `force_ro=0`, `ro_lock`, `MMC_IOC_CMD`/`MMC_IOC_MULTI_CMD` on disk/`boot0`/`rpmb`, RW mount, and dirty RO mount without `noload` all failed; `mount -o ro,noload` succeeded; backing `emmc.img` SHA-256 (`7fe8326b96cc522650efe480e2496c79b84387b9c241378a8c5d2e30fb02edea`) remained identical before and after QEMU.
 
 ### Read-Only Inspection Without `MMC_IOC_CMD`
 

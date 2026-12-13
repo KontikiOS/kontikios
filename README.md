@@ -130,7 +130,8 @@ Detailed documentation: [Proposed Architecture](docs/architecture/proposed-archi
 - [Rootfs Architecture (`ROOTFS_ARCHITECTURE.md`)](docs/storage/ROOTFS_ARCHITECTURE.md) — Kon-Tiki 2 48-partition GPT evaluation, recovery dependencies, and non-GPT A/B rootfs options
 - [Installation Design (`INSTALLATION_DESIGN.md`)](docs/storage/INSTALLATION_DESIGN.md) — 9-stage `konctl` architecture and explicit LBA/LUN write allowlist
 - [Recovery & Rollback (`RECOVERY_AND_ROLLBACK.md`)](docs/storage/RECOVERY_AND_ROLLBACK.md) — Double-buffered A/B fallback, power-loss behavior, and stock Android restoration
-- [`tools/konctl/`](tools/konctl/README.md) — Offline Rust prototype (`cargo test`: identity, GPT, allowlist, backup, image, preflight, A/B rollback)
+- [Hardware eMMC RO Runbook (`HARDWARE_EMMC_RO_RUNBOOK.md`)](docs/storage/HARDWARE_EMMC_RO_RUNBOOK.md) — Reproducible procedure for the first physical RAM-only read-only eMMC probe
+- [`tools/konctl/`](tools/konctl/README.md) — Offline Rust prototype (`cargo test`: identity, GPT, allowlist, backup, image, preflight, A/B rollback, fuzzing)
 
 ## Licensing
 
