@@ -124,6 +124,14 @@ See [Native SDK Architecture](docs/architecture/native-sdk.md).
 
 Detailed documentation: [Proposed Architecture](docs/architecture/proposed-architecture.md) · [Roadmap](docs/milestones/ROADMAP.md) · [Debian 13 Feasibility](docs/research/debian-feasibility.md) · [External Projects](docs/research/external-projects.md) · [Sources](docs/research/sources.md) · [Open Questions](docs/research/unknowns.md).
 
+### Storage Bring-Up & Installation Architecture
+- [eMMC Bring-Up (`EMMC_BRINGUP.md`)](docs/storage/EMMC_BRINGUP.md) — SDM636 SDHCI mapping, clocks/regulators/OPPs, TLMM `gpio-reserved-ranges` dependency, and Linux 6.12 compile verification
+- [Storage Safety (`STORAGE_SAFETY.md`)](docs/storage/STORAGE_SAFETY.md) — Fail-closed `CONFIG_MMC_RO_GUARD` design, ioctl/discard/journal bypass analysis, and boundaries
+- [Rootfs Architecture (`ROOTFS_ARCHITECTURE.md`)](docs/storage/ROOTFS_ARCHITECTURE.md) — Kon-Tiki 2 48-partition GPT evaluation, recovery dependencies, and non-GPT A/B rootfs options
+- [Installation Design (`INSTALLATION_DESIGN.md`)](docs/storage/INSTALLATION_DESIGN.md) — 9-stage `konctl` architecture and explicit LBA/LUN write allowlist
+- [Recovery & Rollback (`RECOVERY_AND_ROLLBACK.md`)](docs/storage/RECOVERY_AND_ROLLBACK.md) — Double-buffered A/B fallback, power-loss behavior, and stock Android restoration
+- [`tools/konctl/`](tools/konctl/README.md) — Offline Rust prototype (`cargo test`: identity, GPT, allowlist, backup, image, preflight, A/B rollback)
+
 ## Licensing
 
 Original documentation in `KontikiOS/kontikios` is licensed under
