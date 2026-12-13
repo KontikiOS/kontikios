@@ -61,6 +61,8 @@ KontikiOS aims to replace Android with a clean, owner-controlled native Linux en
 
 Detailed documentation: [Proposed Architecture](docs/architecture/proposed-architecture.md) · [Roadmap](docs/milestones/ROADMAP.md) · [Debian 13 Feasibility](docs/research/debian-feasibility.md) · [External Projects](docs/research/external-projects.md) · [Sources](docs/research/sources.md) · [Open Questions](docs/research/unknowns.md).
 
+- **Wireless Bring-Up (`docs/wireless/` & `configs/wireless/`):** [Wireless Bring-Up](docs/wireless/WIRELESS_BRINGUP.md) · [Wireless Hardware Map](docs/wireless/WIRELESS_HARDWARE_MAP.md) · [Firmware Requirements](docs/wireless/FIRMWARE_REQUIREMENTS.md) · [Validation Runbook](docs/wireless/WIRELESS_VALIDATION_RUNBOOK.md) · [Debian 13 Wireless Configs](configs/wireless/README.md).
+
 ## Licensing
 
 Original documentation in `KontikiOS/kontikios` is licensed under
