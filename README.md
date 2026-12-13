@@ -141,6 +141,7 @@ Detailed documentation: [Proposed Architecture](docs/architecture/proposed-archi
 - [Hardware eMMC RO Runbook (`HARDWARE_EMMC_RO_RUNBOOK.md`)](docs/storage/HARDWARE_EMMC_RO_RUNBOOK.md) — Reproducible procedure for the first physical RAM-only read-only eMMC probe
 - [`tools/konctl/`](tools/konctl/README.md) — Offline Rust tooling in the root workspace (`cargo test -p konctl`: identity, GPT, allowlist, backup, image, preflight, A/B state machine, transactional installer on a regular-file backend with fault injection and recovery, reproducible rootfs builder; no block-device writer exists)
 - [Userspace Integration](docs/architecture/userspace-integration.md) — `userspace` branch provenance (sdk-bootstrap + QA + Linux HAL + installer), subsystem status (`VERIFIED_OFFLINE` vs `BLOCKED` DRM/suspend), FileBackend symlink review, and the full offline validation report
+- **Wireless Bring-Up (`docs/wireless/` & `configs/wireless/`):** [Wireless Bring-Up](docs/wireless/WIRELESS_BRINGUP.md) · [Wireless Hardware Map](docs/wireless/WIRELESS_HARDWARE_MAP.md) · [Firmware Requirements](docs/wireless/FIRMWARE_REQUIREMENTS.md) · [Validation Runbook](docs/wireless/WIRELESS_VALIDATION_RUNBOOK.md) · [Debian 13 Wireless Configs](configs/wireless/README.md).
 
 ## Licensing
 
