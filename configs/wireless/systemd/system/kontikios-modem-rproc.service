@@ -1,0 +1,19 @@
+# /etc/systemd/system/kontikios-modem-rproc.service
+# qcom_q6v5_mss sets rproc->auto_boot = false in Linux 6.12; start 4080000.remoteproc
+# explicitly once /lib/firmware is mounted.
+
+[Unit]
+Description=Start Qualcomm SDM636 MSS remoteproc for WCN3990 WLAN
+After=local-fs.target systemd-udev-settle.service
+ConditionPathExists=/sys/class/remoteproc/remoteproc0/state
+ConditionPathExists=/lib/firmware/qcom/sdm636/onyx/kontiki2/mba.mbn
+ConditionPathExists=/lib/firmware/qcom/sdm636/onyx/kontiki2/modem.mdt
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/sh -c 'for r in /sys/class/remoteproc/remoteproc*; do [ "$(cat "$r/name")" = "4080000.remoteproc" ] && [ "$(cat "$r/state")" = "offline" ] && echo start > "$r/state"; done'
+ExecStop=/bin/sh -c 'for r in /sys/class/remoteproc/remoteproc*; do [ "$(cat "$r/name")" = "4080000.remoteproc" ] && [ "$(cat "$r/state")" = "running" ] && echo stop > "$r/state"; done'
+
+[Install]
+WantedBy=multi-user.target

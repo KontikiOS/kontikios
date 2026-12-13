@@ -1,0 +1,4 @@
+# /etc/udev/rules.d/90-wcn3990-pm.rules
+# Enable 802.11 power save on WCN3990 netdev registration.
+
+ACTION=="add", SUBSYSTEM=="net", KERNEL=="wlan*", RUN+="/usr/sbin/iw dev $name set power_save on"

@@ -1,0 +1,20 @@
+# /etc/systemd/network/25-wlan0.network
+# Minimal DHCPv4 + IPv6 SLAAC for wlan0 without disrupting USB NCM (192.168.249.2).
+
+[Match]
+Name=wlan0
+
+[Network]
+DHCP=yes
+IPv6AcceptRA=yes
+MulticastDNS=no
+LLMNR=no
+
+[DHCPv4]
+RouteMetric=600
+UseDNS=yes
+UseNTP=no
+
+[IPv6AcceptRA]
+RouteMetric=600
+UseDNS=yes
