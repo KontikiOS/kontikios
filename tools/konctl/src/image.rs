@@ -54,20 +54,20 @@ pub fn verify_image_file(path: &Path, spec: &ImageSpec) -> Result<u64, KonctlErr
         )));
     }
 
-    let file = File::open(path)
+    let mut file = File::open(path)
         .map_err(|e| KonctlError::ImageInvalid(format!("cannot open '{}': {e}", path.display())))?;
     if spec.kind == ImageKind::Stage1Boot {
+        use std::io::{Read, Seek, SeekFrom};
         let mut magic = [0u8; 8];
-        use std::io::Read;
-        let mut f_hdr = File::open(path).map_err(|e| KonctlError::Io(e.to_string()))?;
-        f_hdr
-            .read_exact(&mut magic)
+        file.read_exact(&mut magic)
             .map_err(|e| KonctlError::ImageInvalid(format!("cannot read Android boot magic: {e}")))?;
         if &magic != b"ANDROID!" {
             return Err(KonctlError::ImageInvalid(
                 "Stage1Boot image missing 'ANDROID!' header magic".into(),
             ));
         }
+        file.seek(SeekFrom::Start(0))
+            .map_err(|e| KonctlError::Io(format!("seeking '{}': {e}", path.display())))?;
     }
 
     let actual = sha256_reader(file)

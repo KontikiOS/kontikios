@@ -43,6 +43,11 @@ pub fn parse_gpt(
     backup_bytes: Option<&[u8]>,
     total_sectors: u64,
 ) -> Result<GptTable, KonctlError> {
+    if total_sectors < 68 {
+        return Err(KonctlError::GptInvalid(format!(
+            "total_sectors {total_sectors} too small for GPT (< 68)"
+        )));
+    }
     let min_primary = 34 * KONTIKI2_SECTOR_SIZE as usize;
     if primary_bytes.len() < min_primary {
         return Err(KonctlError::GptInvalid(format!(
@@ -92,9 +97,9 @@ pub fn parse_gpt(
     let entry_size = u32::from_le_bytes(hdr[84..88].try_into().unwrap()) as usize;
     let expected_ent_crc = u32::from_le_bytes(hdr[88..92].try_into().unwrap());
 
-    if current_lba != 1 || ent_lba != 2 || entry_size < 128 {
+    if current_lba != 1 || ent_lba != 2 || num_entries == 0 || entry_size < 128 || entry_size > 4096 || entry_size % 128 != 0 {
         return Err(KonctlError::GptInvalid(
-            "unexpected primary GPT header LBA or entry size".into(),
+            "unexpected primary GPT header LBA, count, or entry size".into(),
         ));
     }
     if backup_lba != total_sectors - 1 {
@@ -112,7 +117,10 @@ pub fn parse_gpt(
     let ent_bytes_len = num_entries
         .checked_mul(entry_size)
         .ok_or_else(|| KonctlError::GptInvalid("entry table overflow".into()))?;
-    if ent_offset + ent_bytes_len > primary_bytes.len() {
+    let ent_end = ent_offset
+        .checked_add(ent_bytes_len)
+        .ok_or_else(|| KonctlError::GptInvalid("entry offset overflow".into()))?;
+    if ent_end > primary_bytes.len() {
         return Err(KonctlError::GptInvalid(
             "primary GPT buffer truncated inside partition array".into(),
         ));
@@ -193,9 +201,24 @@ pub fn parse_gpt(
         }
         let b_ent_lba = u64::from_le_bytes(bhdr[72..80].try_into().unwrap());
         let b_cur_lba = u64::from_le_bytes(bhdr[24..32].try_into().unwrap());
-        if b_cur_lba != backup_lba || b_ent_lba < last_usable_lba + 1 {
+        let b_bak_lba = u64::from_le_bytes(bhdr[32..40].try_into().unwrap());
+        let b_fu = u64::from_le_bytes(bhdr[40..48].try_into().unwrap());
+        let b_lu = u64::from_le_bytes(bhdr[48..56].try_into().unwrap());
+        let b_nent = u32::from_le_bytes(bhdr[80..84].try_into().unwrap()) as usize;
+        let b_esz = u32::from_le_bytes(bhdr[84..88].try_into().unwrap()) as usize;
+        let min_bak_ent_lba = last_usable_lba
+            .checked_add(1)
+            .ok_or_else(|| KonctlError::GptInvalid("last_usable_lba overflow".into()))?;
+        if b_cur_lba != backup_lba
+            || b_bak_lba != 1
+            || b_fu != first_usable_lba
+            || b_lu != last_usable_lba
+            || b_nent != num_entries
+            || b_esz != entry_size
+            || b_ent_lba < min_bak_ent_lba
+        {
             return Err(KonctlError::GptInvalid(
-                "backup GPT header LBA or entry LBA invalid".into(),
+                "backup GPT header fields do not match primary GPT".into(),
             ));
         }
         let b_ent_crc = u32::from_le_bytes(bhdr[88..92].try_into().unwrap());
@@ -204,8 +227,16 @@ pub fn parse_gpt(
                 "backup GPT entry CRC differs from primary GPT".into(),
             ));
         }
-        let b_start_off = ((b_ent_lba - (last_usable_lba + 1)) as usize) * 512;
-        if b_start_off + ent_bytes_len > bak_hdr_off {
+        let b_rel_sects = b_ent_lba - min_bak_ent_lba;
+        let b_start_u64 = b_rel_sects
+            .checked_mul(512)
+            .ok_or_else(|| KonctlError::GptInvalid("backup entry byte offset overflow".into()))?;
+        let b_start_off = usize::try_from(b_start_u64)
+            .map_err(|_| KonctlError::GptInvalid("backup entry offset exceeds usize".into()))?;
+        let b_end_off = b_start_off
+            .checked_add(ent_bytes_len)
+            .ok_or_else(|| KonctlError::GptInvalid("backup entry end overflow".into()))?;
+        if b_end_off > bak_hdr_off {
             return Err(KonctlError::GptInvalid("backup GPT entries truncated".into()));
         }
         let b_ent_slice = &bak[b_start_off..b_start_off + ent_bytes_len];
