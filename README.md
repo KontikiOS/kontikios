@@ -45,6 +45,7 @@ KontikiOS aims to replace Android with a clean, owner-controlled native Linux en
 - `kon-ui` — retained Button/Label/IconButton/ListView/ScrollView/Slider/Dialog/StatusBar, layout and theme
 - `kon-sdk` — public `App` interface, snapshot-based `AppContext`, event/refresh contract
 - `kon-host` — backend-neutral event loop, pointer/wake rules, virtual HAL devices and refresh stats
+- `kon-hal-linux` — native-Linux backend prototype: evdev input discovery/decoding, sysfs frontlight/battery, mock DRM/KMS adapter (real presentation BLOCKED, suspend unsupported); see [`crates/kon-hal-linux/LINUX_HAL.md`](crates/kon-hal-linux/LINUX_HAL.md)
 - `kon-sim` — desktop simulator: mouse-as-touch, PGM screenshots, damage overlay
 - `kon-sim-web` — browser simulator: HTTP + WebSocket, damage-only pixel patches
 - `kon-cli` — shared desktop/web/headless runner for applications
