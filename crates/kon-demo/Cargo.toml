@@ -8,6 +8,7 @@ repository.workspace = true
 
 [dependencies]
 kon-sdk.workspace = true
+kon-host.workspace = true
 kon-sim.workspace = true
 
 [[bin]]

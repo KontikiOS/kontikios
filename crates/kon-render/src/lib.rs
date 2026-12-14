@@ -12,8 +12,10 @@
 pub mod damage;
 pub mod dither;
 mod framebuffer;
+pub mod png;
 
 pub use damage::Damage;
 pub use dither::{dither_to_mono, MonoBitmap};
 pub use framebuffer::{measure_text, Framebuffer};
 pub use kon_hal::{Rect, Size, Surface};
+pub use png::{encode_png, write_png};
