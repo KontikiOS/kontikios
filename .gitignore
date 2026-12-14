@@ -5,6 +5,8 @@
 !/artifacts/raw/.gitkeep
 /artifacts/analysis/*
 !/artifacts/analysis/.gitkeep
+/target/
+/screenshots/
 __pycache__/
 .venv/
 *.apk
@@ -27,3 +29,5 @@ __pycache__/
 *.pem
 *.p12
 .env
+
+*.pgm

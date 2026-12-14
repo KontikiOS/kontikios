@@ -1,0 +1,13 @@
+[package]
+name = "kon-sim"
+description = "Desktop E-Ink simulator for KontikiOS applications"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+kon-hal.workspace = true
+kon-render.workspace = true
+kon-sdk.workspace = true
+minifb.workspace = true

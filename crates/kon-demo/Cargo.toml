@@ -1,0 +1,15 @@
+[package]
+name = "kon-demo"
+description = "KontikiOS simulator demo reading application"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+kon-sdk.workspace = true
+kon-sim.workspace = true
+
+[[bin]]
+name = "kon-demo"
+path = "src/main.rs"

@@ -36,6 +36,33 @@ KontikiOS aims to replace Android with a clean, owner-controlled native Linux en
 
 ---
 
+## Native SDK & Simulator (Vertical Prototype)
+
+`sdk-bootstrap` adds a host-testable native userspace stack for KontikiOS:
+
+- `kon-hal` — backend-independent display, touch, frontlight and power traits
+- `kon-render` — Gray8 framebuffer, clipping, bitmap text, dirty rectangles, dithering
+- `kon-ui` — retained button and label widgets, stack/column layout, text wrapping and theme
+- `kon-sdk` — public `App` interface and event/refresh contract
+- `kon-sim` — desktop simulator: mouse-as-touch, PGM screenshots, damage overlay
+- `kon-demo` — event-driven reading demo
+
+```sh
+cargo run -p kon-demo                 # 936x702 view of the 1872x1404 panel
+cargo run -p kon-demo -- --scale 1    # full-resolution window
+cargo run -p kon-demo --example headless   # no display: writes headless-frame.pgm
+cargo test --workspace
+cargo clippy --workspace --all-targets -- -D warnings
+```
+
+Simulator keys: left mouse = touch, `S` = screenshot, `D` = damage overlay,
+`F` = full refresh, `Q`/`Esc` = quit. This is a host-only prototype: it does
+not touch the device, a kernel E-Ink driver or waveform hardware.
+
+See [Native SDK Architecture](docs/architecture/native-sdk.md).
+
+---
+
 ## Repositories in [`KontikiOS`](https://github.com/KontikiOS)
 
 | Repository | Scope & Purpose | Current State |
@@ -64,6 +91,8 @@ Detailed documentation: [Proposed Architecture](docs/architecture/proposed-archi
 ## Licensing
 
 Original documentation in `KontikiOS/kontikios` is licensed under
-**CC-BY-SA-4.0**; see [`LICENSE`](LICENSE). Third-party works and firmware are
-not relicensed by this notice. Kernel DTS/config and host utilities are
-licensed separately in their respective repositories.
+**CC-BY-SA-4.0**; see [`LICENSE`](LICENSE). The Rust crates added by the
+`sdk-bootstrap` branch are source code under the MIT license (matching
+`tools/konctl`). Third-party works and firmware are not relicensed by this
+notice. Kernel DTS/config and host utilities are licensed separately in their
+respective repositories.
