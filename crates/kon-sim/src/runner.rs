@@ -3,8 +3,9 @@
 use std::fmt;
 use std::path::PathBuf;
 
-use kon_hal::{Display, Point, Power, PowerState, RefreshMode, TouchEvent, TouchPhase};
-use kon_sdk::{App, AppContext, AppEvent, Framebuffer, RefreshRequest, Theme};
+use kon_hal::{Display, Point, RefreshMode};
+use kon_host::{Host, Update};
+use kon_sdk::{App, Frontlight, Power, Theme};
 use minifb::{Key, KeyRepeat, MouseButton, MouseMode};
 
 use crate::display::SimDisplay;
@@ -78,29 +79,18 @@ impl From<minifb::Error> for SimError {
 }
 
 /// Runs an application in the desktop simulator until the window is closed.
-pub fn run<A: App>(mut app: A, config: SimConfig) -> Result<(), SimError> {
+pub fn run<A: App>(app: A, config: SimConfig) -> Result<(), SimError> {
     let mut display = SimDisplay::new(&config)?;
     let screen = display.info().size;
-    let mut frontlight = SimFrontlight::default();
-    let mut power = SimPower::default();
-    let theme = Theme::default();
-    let mut framebuffer = Framebuffer::new(screen);
-
-    {
-        let ctx = AppContext {
-            screen,
-            theme: &theme,
-            frontlight: &mut frontlight,
-            power: &mut power,
-        };
-        app.draw(&ctx, &mut framebuffer);
-    }
-    let initial_damage = framebuffer.take_damage();
-    display.present(
-        framebuffer.surface(),
-        initial_damage.rects(),
-        RefreshMode::Full,
-    )?;
+    let mut host = Host::new(
+        app,
+        screen,
+        Theme::default(),
+        SimFrontlight::default(),
+        SimPower::default(),
+    );
+    let update = host.start();
+    present(&mut display, &host, &update)?;
 
     println!(
         "KontikiOS Simulator | {}x{} Gray8 | window {}x{} | overdraw at {}x",
@@ -110,10 +100,9 @@ pub fn run<A: App>(mut app: A, config: SimConfig) -> Result<(), SimError> {
         display.window_size().1,
         config.scale
     );
-    println!("mouse = touchscreen | S screenshot | D damage overlay | F full refresh | Q/Esc quit");
-
-    let mut pointer_down = false;
-    let mut last_panel_point = Point::default();
+    println!(
+        "mouse = touchscreen | S screenshot | D damage overlay | F full refresh | P power | B back | Q/Esc quit"
+    );
 
     loop {
         display.pump()?;
@@ -125,6 +114,8 @@ pub fn run<A: App>(mut app: A, config: SimConfig) -> Result<(), SimError> {
         let mut take_screenshot = false;
         let mut toggle_overlay = false;
         let mut full_refresh = false;
+        let mut power_button = false;
+        let mut back_button = false;
         {
             let window = display.window();
             for key in window.get_keys_pressed(KeyRepeat::No) {
@@ -133,6 +124,8 @@ pub fn run<A: App>(mut app: A, config: SimConfig) -> Result<(), SimError> {
                     Key::S => take_screenshot = true,
                     Key::D => toggle_overlay = true,
                     Key::F => full_refresh = true,
+                    Key::P => power_button = true,
+                    Key::B => back_button = true,
                     _ => {}
                 }
             }
@@ -149,7 +142,16 @@ pub fn run<A: App>(mut app: A, config: SimConfig) -> Result<(), SimError> {
             println!("screenshot: {}", path.display());
         }
         if full_refresh {
-            display.present(framebuffer.surface(), &[], RefreshMode::Full)?;
+            let update = host.force_full();
+            present(&mut display, &host, &update)?;
+        }
+        if power_button {
+            let update = host.press_power();
+            present(&mut display, &host, &update)?;
+        }
+        if back_button {
+            let update = host.back();
+            present(&mut display, &host, &update)?;
         }
 
         let window_size = display.window_size();
@@ -159,80 +161,29 @@ pub fn run<A: App>(mut app: A, config: SimConfig) -> Result<(), SimError> {
             let point = window
                 .get_mouse_pos(MouseMode::Clamp)
                 .map(|position| window_to_panel(position, window_size, screen))
-                .unwrap_or(last_panel_point);
+                .unwrap_or(Point::default());
             (down, point)
         };
 
-        let wake = down && !pointer_down && power.state() == PowerState::Suspended;
-        if wake {
-            power.request(PowerState::Active);
-        }
-
-        let mut request = RefreshRequest::None;
-        {
-            let mut ctx = AppContext {
-                screen,
-                theme: &theme,
-                frontlight: &mut frontlight,
-                power: &mut power,
-            };
-
-            if wake {
-                request =
-                    request.merge(app.on_event(&mut ctx, AppEvent::Power(PowerState::Active)));
-            }
-
-            if down && !pointer_down {
-                if !wake {
-                    request = request.merge(app.on_event(
-                        &mut ctx,
-                        AppEvent::Touch(TouchEvent {
-                            id: 0,
-                            phase: TouchPhase::Down,
-                            x: panel_point.x,
-                            y: panel_point.y,
-                        }),
-                    ));
-                }
-                pointer_down = true;
-            } else if down && pointer_down && panel_point != last_panel_point {
-                request = request.merge(app.on_event(
-                    &mut ctx,
-                    AppEvent::Touch(TouchEvent {
-                        id: 0,
-                        phase: TouchPhase::Move,
-                        x: panel_point.x,
-                        y: panel_point.y,
-                    }),
-                ));
-            } else if !down && pointer_down {
-                request = request.merge(app.on_event(
-                    &mut ctx,
-                    AppEvent::Touch(TouchEvent {
-                        id: 0,
-                        phase: TouchPhase::Up,
-                        x: panel_point.x,
-                        y: panel_point.y,
-                    }),
-                ));
-                pointer_down = false;
-            }
-            last_panel_point = panel_point;
-
-            if request.is_some() {
-                app.draw(&ctx, &mut framebuffer);
-                let mode = if request == RefreshRequest::Full {
-                    RefreshMode::Full
-                } else {
-                    RefreshMode::Partial
-                };
-                let damage = framebuffer.take_damage();
-                if mode == RefreshMode::Full || !damage.is_empty() {
-                    display.present(framebuffer.surface(), damage.rects(), mode)?;
-                }
-            }
-        }
+        let update = host.pointer(panel_point, down);
+        present(&mut display, &host, &update)?;
     }
 
+    Ok(())
+}
+
+fn present<A: App, F: Frontlight, P: Power>(
+    display: &mut SimDisplay,
+    host: &Host<A, F, P>,
+    update: &Update,
+) -> Result<(), SimError> {
+    if let Some(mode) = update.mode {
+        let damage = if mode == RefreshMode::Full {
+            &[][..]
+        } else {
+            update.damage.rects()
+        };
+        display.present(host.framebuffer().surface(), damage, mode)?;
+    }
     Ok(())
 }

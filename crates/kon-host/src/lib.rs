@@ -1,0 +1,392 @@
+//! Backend-neutral application host.
+//!
+//! Every display backend (desktop window, web browser, future DRM/KMS panel)
+//! feeds the same events through this type. It owns the application, the
+//! persistent framebuffer, the theme and the frontlight/power devices, applies
+//! the SDK refresh contract and reports which regions the backend must present.
+//! Backends only decode input, transport the damage and paint pixels.
+
+#![forbid(unsafe_code)]
+
+use std::time::Instant;
+
+use kon_sdk::{
+    App, AppContext, AppEvent, Damage, Framebuffer, Frontlight, FrontlightLevel, Point, Power,
+    PowerState, RefreshMode, RefreshRequest, Size, Theme, TouchEvent, TouchPhase,
+};
+
+/// The result of feeding one event (or forcing a redraw) through the app.
+#[derive(Debug, Clone, Default)]
+pub struct Update {
+    /// `None` means the application changed nothing and the panel stays as is.
+    pub mode: Option<RefreshMode>,
+    /// Regions the application drew since the previous update.
+    pub damage: Damage,
+}
+
+impl Update {
+    pub fn is_empty(&self) -> bool {
+        self.mode.is_none()
+    }
+}
+
+/// Counters and timings exposed to simulator user interfaces.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Stats {
+    pub frames: u64,
+    pub full: u64,
+    pub partial: u64,
+    /// Time spent inside the application's draw call, in milliseconds.
+    pub last_render_ms: f64,
+    pub last_damage_rects: usize,
+    pub last_damage_pixels: usize,
+}
+
+/// Owns an application and drives it identically on every backend.
+pub struct Host<A, F, P> {
+    app: A,
+    screen: Size,
+    theme: Theme,
+    frontlight: F,
+    power: P,
+    framebuffer: Framebuffer,
+    pointer_down: bool,
+    last_point: Point,
+    stats: Stats,
+}
+
+impl<A: App, F: Frontlight, P: Power> Host<A, F, P> {
+    pub fn new(app: A, screen: Size, theme: Theme, frontlight: F, power: P) -> Self {
+        Self {
+            app,
+            screen,
+            theme,
+            frontlight,
+            power,
+            framebuffer: Framebuffer::new(screen),
+            pointer_down: false,
+            last_point: Point::default(),
+            stats: Stats::default(),
+        }
+    }
+
+    /// Draws the first frame and asks for a full panel refresh.
+    pub fn start(&mut self) -> Update {
+        self.commit(RefreshRequest::Full)
+    }
+
+    /// Feeds a pointer/touch state. The host synthesises down, move and up
+    /// events, wakes a suspended device on the first press and ignores the
+    /// press that only woke it.
+    pub fn pointer(&mut self, point: Point, down: bool) -> Update {
+        let wake = down && !self.pointer_down && self.power.state() == PowerState::Suspended;
+        let mut request = RefreshRequest::None;
+
+        if wake {
+            self.power.request(PowerState::Active);
+            request = request.merge(self.dispatch(AppEvent::Power(PowerState::Active)));
+        }
+
+        if down && !self.pointer_down {
+            if !wake {
+                request =
+                    request.merge(self.dispatch(AppEvent::Touch(touch(TouchPhase::Down, point))));
+            }
+            self.pointer_down = true;
+        } else if down && self.pointer_down && point != self.last_point {
+            request = request.merge(self.dispatch(AppEvent::Touch(touch(TouchPhase::Move, point))));
+        } else if !down && self.pointer_down {
+            request = request.merge(self.dispatch(AppEvent::Touch(touch(TouchPhase::Up, point))));
+            self.pointer_down = false;
+        }
+        self.last_point = point;
+
+        self.commit(request)
+    }
+
+    /// Emulates the hardware power button: sleeps an active device and wakes a
+    /// suspended one.
+    pub fn press_power(&mut self) -> Update {
+        let target = if self.power.state() == PowerState::Suspended {
+            PowerState::Active
+        } else {
+            PowerState::Suspended
+        };
+        self.power.request(target);
+        let request = self.dispatch(AppEvent::Power(target));
+        self.commit(request)
+    }
+
+    /// Emulates the hardware back button.
+    pub fn back(&mut self) -> Update {
+        let request = self.dispatch(AppEvent::Back);
+        self.commit(request)
+    }
+
+    /// Repaints regardless of dirty flags and requests a whole-panel refresh.
+    pub fn force_full(&mut self) -> Update {
+        self.commit(RefreshRequest::Full)
+    }
+
+    /// Sets the frontlight without involving the application. This is the
+    /// hardware control the simulator exposes directly.
+    pub fn set_frontlight(&mut self, level: FrontlightLevel) {
+        self.frontlight.set_level(level);
+    }
+
+    pub fn screen(&self) -> Size {
+        self.screen
+    }
+
+    pub fn framebuffer(&self) -> &Framebuffer {
+        &self.framebuffer
+    }
+
+    pub fn frontlight(&self) -> &F {
+        &self.frontlight
+    }
+
+    pub fn power(&self) -> &P {
+        &self.power
+    }
+
+    pub fn stats(&self) -> Stats {
+        self.stats
+    }
+
+    fn commit(&mut self, request: RefreshRequest) -> Update {
+        if !request.is_some() {
+            return Update::default();
+        }
+
+        let started = Instant::now();
+        self.draw_frame();
+        let damage = self.framebuffer.take_damage();
+        let mode = if request == RefreshRequest::Full {
+            RefreshMode::Full
+        } else {
+            RefreshMode::Partial
+        };
+        self.stats.last_render_ms = started.elapsed().as_secs_f64() * 1000.0;
+
+        if mode == RefreshMode::Partial && damage.is_empty() {
+            return Update { mode: None, damage };
+        }
+
+        self.stats.frames += 1;
+        match mode {
+            RefreshMode::Full => self.stats.full += 1,
+            RefreshMode::Partial => self.stats.partial += 1,
+        }
+        self.stats.last_damage_rects = damage.rects().len();
+        self.stats.last_damage_pixels = if mode == RefreshMode::Full {
+            self.screen.area()
+        } else {
+            damage.area()
+        };
+
+        Update {
+            mode: Some(mode),
+            damage,
+        }
+    }
+
+    fn dispatch(&mut self, event: AppEvent) -> RefreshRequest {
+        let mut ctx = AppContext {
+            screen: self.screen,
+            theme: &self.theme,
+            frontlight: &mut self.frontlight,
+            power: &mut self.power,
+        };
+        self.app.on_event(&mut ctx, event)
+    }
+
+    fn draw_frame(&mut self) {
+        let ctx = AppContext {
+            screen: self.screen,
+            theme: &self.theme,
+            frontlight: &mut self.frontlight,
+            power: &mut self.power,
+        };
+        self.app.draw(&ctx, &mut self.framebuffer);
+    }
+}
+
+fn touch(phase: TouchPhase, point: Point) -> TouchEvent {
+    TouchEvent {
+        id: 0,
+        phase,
+        x: point.x,
+        y: point.y,
+    }
+}
+
+/// In-memory frontlight used by host-side backends.
+#[derive(Debug, Default)]
+pub struct MemoryFrontlight {
+    level: FrontlightLevel,
+}
+
+impl Frontlight for MemoryFrontlight {
+    fn level(&self) -> FrontlightLevel {
+        self.level
+    }
+
+    fn set_level(&mut self, level: FrontlightLevel) {
+        self.level = level;
+    }
+}
+
+/// In-memory power state used by host-side backends.
+#[derive(Debug, Default)]
+pub struct MemoryPower {
+    state: PowerState,
+}
+
+impl Power for MemoryPower {
+    fn state(&self) -> PowerState {
+        self.state
+    }
+
+    fn request(&mut self, state: PowerState) {
+        self.state = state;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kon_sdk::{AppContext, AppEvent, Button, ButtonEvent, ButtonStyle, Rect, RefreshRequest};
+
+    struct Clicker {
+        button: Button,
+        clicks: u32,
+        dirty: bool,
+        first: bool,
+    }
+
+    impl Clicker {
+        fn new() -> Self {
+            Self {
+                button: Button::new("tap", ButtonStyle::Filled),
+                clicks: 0,
+                dirty: true,
+                first: true,
+            }
+        }
+    }
+
+    impl App for Clicker {
+        fn draw(&mut self, ctx: &AppContext<'_>, fb: &mut Framebuffer) {
+            if !self.dirty {
+                return;
+            }
+            if self.first {
+                fb.clear(ctx.theme.background);
+                self.first = false;
+            }
+            self.button.rect = Rect::new(20, 20, 200, 80);
+            self.button.draw(fb, ctx.theme);
+            fb.draw_text(20, 160, &self.clicks.to_string(), 2, ctx.theme.text);
+            self.dirty = false;
+        }
+
+        fn on_event(&mut self, _ctx: &mut AppContext<'_>, event: AppEvent) -> RefreshRequest {
+            if let AppEvent::Touch(touch) = event {
+                match self.button.handle(touch) {
+                    ButtonEvent::Clicked => {
+                        self.clicks += 1;
+                        self.dirty = true;
+                        RefreshRequest::Partial
+                    }
+                    ButtonEvent::Changed => {
+                        self.dirty = true;
+                        RefreshRequest::Partial
+                    }
+                    ButtonEvent::Ignored => RefreshRequest::None,
+                }
+            } else if event == AppEvent::Power(PowerState::Active) {
+                self.dirty = true;
+                RefreshRequest::Full
+            } else {
+                RefreshRequest::None
+            }
+        }
+    }
+
+    fn host() -> Host<Clicker, MemoryFrontlight, MemoryPower> {
+        Host::new(
+            Clicker::new(),
+            Size::new(400, 300),
+            Theme::default(),
+            MemoryFrontlight::default(),
+            MemoryPower::default(),
+        )
+    }
+
+    #[test]
+    fn start_draws_and_requests_a_full_refresh() {
+        let mut host = host();
+        let update = host.start();
+        assert_eq!(update.mode, Some(RefreshMode::Full));
+        assert_eq!(update.damage.area(), 400 * 300);
+        assert_eq!(host.stats().frames, 1);
+        assert_eq!(
+            host.framebuffer().pixel(0, 0),
+            Some(Theme::default().background)
+        );
+    }
+
+    #[test]
+    fn clicking_the_button_produces_a_small_partial_update() {
+        let mut host = host();
+        host.start();
+        let down = host.pointer(Point::new(100, 60), true);
+        assert_eq!(down.mode, Some(RefreshMode::Partial));
+        let up = host.pointer(Point::new(100, 60), false);
+        assert_eq!(up.mode, Some(RefreshMode::Partial));
+        assert!(up.damage.area() > 0);
+        assert!(up.damage.area() < 400 * 300);
+        assert_eq!(host.stats().partial, 2);
+        assert_eq!(host.stats().full, 1);
+    }
+
+    #[test]
+    fn idle_pointer_produces_no_update() {
+        let mut host = host();
+        host.start();
+        let update = host.pointer(Point::new(5, 5), false);
+        assert!(update.is_empty());
+        assert_eq!(host.stats().frames, 1);
+    }
+
+    #[test]
+    fn power_button_toggles_suspension_and_wakes_on_touch() {
+        let mut host = host();
+        host.start();
+        host.press_power();
+        assert_eq!(host.power().state(), PowerState::Suspended);
+        let wake = host.pointer(Point::new(100, 60), true);
+        assert_eq!(host.power().state(), PowerState::Active);
+        assert!(wake.mode.is_some());
+    }
+
+    #[test]
+    fn force_full_reports_the_whole_panel() {
+        let mut host = host();
+        host.start();
+        let update = host.force_full();
+        assert_eq!(update.mode, Some(RefreshMode::Full));
+        assert_eq!(host.stats().last_damage_pixels, 400 * 300);
+    }
+
+    #[test]
+    fn memory_devices_store_the_last_value() {
+        let mut frontlight = MemoryFrontlight::default();
+        frontlight.set_level(FrontlightLevel { white: 9, warm: 4 });
+        assert_eq!(frontlight.level().warm, 4);
+        let mut power = MemoryPower::default();
+        power.request(PowerState::Idle);
+        assert_eq!(power.state(), PowerState::Idle);
+    }
+}

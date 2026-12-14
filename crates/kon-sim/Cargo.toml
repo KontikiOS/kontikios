@@ -10,4 +10,5 @@ repository.workspace = true
 kon-hal.workspace = true
 kon-render.workspace = true
 kon-sdk.workspace = true
+kon-host.workspace = true
 minifb.workspace = true

@@ -289,14 +289,18 @@ impl DemoApp {
                 RefreshRequest::Partial
             }
             Action::Sleep => {
-                self.sleeping = true;
-                self.saved_light = ctx.frontlight.level();
-                ctx.frontlight.set_level(FrontlightLevel::OFF);
-                ctx.power.request(PowerState::Suspended);
-                self.dirty = Dirty::everything();
+                self.sleep(ctx);
                 RefreshRequest::Full
             }
         }
+    }
+
+    fn sleep(&mut self, ctx: &mut AppContext<'_>) {
+        self.sleeping = true;
+        self.saved_light = ctx.frontlight.level();
+        ctx.frontlight.set_level(FrontlightLevel::OFF);
+        ctx.power.request(PowerState::Suspended);
+        self.dirty = Dirty::everything();
     }
 
     fn page_changed(&mut self) -> RefreshRequest {
@@ -453,7 +457,13 @@ impl App for DemoApp {
                 self.dirty = Dirty::everything();
                 RefreshRequest::Full
             }
+            AppEvent::Power(PowerState::Suspended) if !self.sleeping => {
+                self.sleep(ctx);
+                RefreshRequest::Full
+            }
             AppEvent::Power(_) => RefreshRequest::None,
+            AppEvent::Back if !self.sleeping => self.activate(Action::Previous, ctx),
+            AppEvent::Back => RefreshRequest::None,
             AppEvent::Touch(touch) => self.handle_touch(ctx, touch),
         }
     }
@@ -631,6 +641,49 @@ mod tests {
             app.draw(&ctx, &mut fb);
         }
         assert_eq!(fb.pixel(0, 0), Some(theme.background));
+    }
+
+    #[test]
+    fn hardware_back_returns_to_the_previous_page() {
+        let theme = Theme::default();
+        let mut frontlight = TestFrontlight(FrontlightLevel::OFF);
+        let mut power = TestPower(PowerState::Active);
+        let mut app = DemoApp::new();
+        let mut fb = Framebuffer::new(Size::new(1872, 1404));
+        {
+            let ctx = context(&theme, &mut frontlight, &mut power);
+            app.draw(&ctx, &mut fb);
+        }
+        click(&mut app, 1, &theme, &mut frontlight, &mut power);
+        assert_eq!(app.page, 1);
+
+        let request = {
+            let mut ctx = context(&theme, &mut frontlight, &mut power);
+            app.on_event(&mut ctx, AppEvent::Back)
+        };
+        assert_eq!(request, RefreshRequest::Partial);
+        assert_eq!(app.page, 0);
+    }
+
+    #[test]
+    fn hardware_power_event_suspends_the_reader() {
+        let theme = Theme::default();
+        let mut frontlight = TestFrontlight(FrontlightLevel::OFF);
+        let mut power = TestPower(PowerState::Active);
+        let mut app = DemoApp::new();
+        let mut fb = Framebuffer::new(Size::new(1872, 1404));
+        {
+            let ctx = context(&theme, &mut frontlight, &mut power);
+            app.draw(&ctx, &mut fb);
+        }
+
+        let request = {
+            let mut ctx = context(&theme, &mut frontlight, &mut power);
+            app.on_event(&mut ctx, AppEvent::Power(PowerState::Suspended))
+        };
+        assert_eq!(request, RefreshRequest::Full);
+        assert!(app.sleeping);
+        assert_eq!(power.0, PowerState::Suspended);
     }
 
     #[test]

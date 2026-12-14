@@ -5,6 +5,7 @@ members = [
     "crates/kon-render",
     "crates/kon-ui",
     "crates/kon-sdk",
+    "crates/kon-host",
     "crates/kon-sim",
     "crates/kon-demo",
 ]
@@ -20,6 +21,7 @@ kon-hal = { path = "crates/kon-hal" }
 kon-render = { path = "crates/kon-render" }
 kon-ui = { path = "crates/kon-ui" }
 kon-sdk = { path = "crates/kon-sdk" }
+kon-host = { path = "crates/kon-host" }
 kon-sim = { path = "crates/kon-sim" }
 font8x8 = "0.3.1"
 minifb = "0.29.1"

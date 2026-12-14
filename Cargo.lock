@@ -218,6 +218,13 @@ name = "kon-hal"
 version = "0.1.0"
 
 [[package]]
+name = "kon-host"
+version = "0.1.0"
+dependencies = [
+ "kon-sdk",
+]
+
+[[package]]
 name = "kon-render"
 version = "0.1.0"
 dependencies = [
@@ -239,6 +246,7 @@ name = "kon-sim"
 version = "0.1.0"
 dependencies = [
  "kon-hal",
+ "kon-host",
  "kon-render",
  "kon-sdk",
  "minifb",

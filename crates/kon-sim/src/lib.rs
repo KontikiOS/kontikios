@@ -9,15 +9,14 @@
 
 #![forbid(unsafe_code)]
 
-mod backends;
 mod capture;
 mod display;
 mod raster;
 mod runner;
 mod scale;
 
-pub use backends::{SimFrontlight, SimPower};
 pub use capture::write_pgm;
 pub use display::SimDisplay;
+pub use kon_host::{MemoryFrontlight as SimFrontlight, MemoryPower as SimPower};
 pub use runner::{run, SimConfig, SimError};
 pub use scale::window_to_panel;

@@ -97,6 +97,8 @@ impl RefreshRequest {
 pub enum AppEvent {
     Touch(TouchEvent),
     Power(PowerState),
+    /// The hardware/software back button.
+    Back,
 }
 
 /// Backends and design tokens available while handling an event or drawing.
