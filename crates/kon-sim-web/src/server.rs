@@ -12,9 +12,9 @@ use std::sync::{mpsc, Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-use kon_host::{Host, MemoryFrontlight, MemoryPower, Update};
+use kon_host::{Host, MemoryBattery, MemoryFrontlight, MemoryPower, Update};
 use kon_render::encode_png;
-use kon_sdk::{App, DisplayInfo, Frontlight, Power, Rect, RefreshMode, Size, Theme};
+use kon_sdk::{App, Battery, DisplayInfo, Frontlight, Power, Rect, RefreshMode, Size, Theme};
 
 use crate::http::{self, Request};
 use crate::protocol::{self, Command};
@@ -418,6 +418,7 @@ fn run_host<A: App>(app: A, events: mpsc::Receiver<Event>, snapshot: Snapshot) {
         Theme::default(),
         MemoryFrontlight::default(),
         MemoryPower::default(),
+        MemoryBattery::default(),
     );
     host.start();
     store_snapshot(&snapshot, host.framebuffer().pixels());
@@ -463,26 +464,30 @@ fn run_host<A: App>(app: A, events: mpsc::Receiver<Event>, snapshot: Snapshot) {
     }
 }
 
-fn apply<A: App, F: Frontlight, P: Power>(host: &mut Host<A, F, P>, command: Command) -> Update {
+fn apply<A: App, F: Frontlight, P: Power, B: Battery>(
+    host: &mut Host<A, F, P, B>,
+    command: Command,
+) -> Update {
     match command {
         Command::Pointer { point, down } => host.pointer(point, down),
         Command::Power => host.press_power(),
         Command::Back => host.back(),
         Command::Full => host.force_full(),
-        Command::Light(level) => {
-            host.set_frontlight(level);
-            Update::default()
-        }
+        Command::Light(level) => host.set_frontlight(level),
     }
 }
 
-fn state_line<A: App, F: Frontlight, P: Power>(host: &Host<A, F, P>) -> String {
-    protocol::state_line(host.power().state(), host.frontlight().level())
+fn state_line<A: App, F: Frontlight, P: Power, B: Battery>(host: &Host<A, F, P, B>) -> String {
+    protocol::state_line(
+        host.power().state(),
+        host.frontlight().level(),
+        host.battery().info(),
+    )
 }
 
-fn publish<A: App, F: Frontlight, P: Power>(
+fn publish<A: App, F: Frontlight, P: Power, B: Battery>(
     clients: &mut Vec<Client>,
-    host: &Host<A, F, P>,
+    host: &Host<A, F, P, B>,
     update: &Update,
     screen: Size,
     snapshot: &Snapshot,

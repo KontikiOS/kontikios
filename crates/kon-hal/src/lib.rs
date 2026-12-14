@@ -11,12 +11,14 @@
 
 #![forbid(unsafe_code)]
 
+pub mod battery;
 pub mod display;
 pub mod frontlight;
 pub mod geometry;
 pub mod input;
 pub mod power;
 
+pub use battery::{Battery, BatteryInfo, BatteryState};
 pub use display::{
     Display, DisplayError, DisplayInfo, PixelFormat, RefreshMode, Surface, PANEL_HEIGHT,
     PANEL_WIDTH,

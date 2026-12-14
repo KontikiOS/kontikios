@@ -9,6 +9,9 @@ members = [
     "crates/kon-sim",
     "crates/kon-sim-web",
     "crates/kon-demo",
+    "crates/kon-settings",
+    "crates/kon-cli",
+    "crates/kon-shell",
 ]
 
 [workspace.package]
@@ -23,7 +26,9 @@ kon-render = { path = "crates/kon-render" }
 kon-ui = { path = "crates/kon-ui" }
 kon-sdk = { path = "crates/kon-sdk" }
 kon-host = { path = "crates/kon-host" }
-kon-sim = { path = "crates/kon-sim" }
+kon-sim = { path = "crates/kon-sim", default-features = false }
 kon-sim-web = { path = "crates/kon-sim-web" }
-font8x8 = "0.3.1"
+kon-settings = { path = "crates/kon-settings", default-features = false }
+kon-cli = { path = "crates/kon-cli", default-features = false }
+fontdue = { version = "0.9.5", default-features = false, features = ["std"] }
 minifb = "0.29.1"

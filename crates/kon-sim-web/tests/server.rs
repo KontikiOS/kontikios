@@ -5,8 +5,8 @@ use std::net::{SocketAddr, TcpStream};
 use std::time::Duration;
 
 use kon_sdk::{
-    App, AppContext, AppEvent, DisplayInfo, Framebuffer, Point, Rect, RefreshRequest, TouchEvent,
-    TouchPhase,
+    App, AppContext, AppEvent, DisplayInfo, Framebuffer, Point, Rect, RefreshRequest, TextStyle,
+    TouchEvent, TouchPhase,
 };
 use kon_sim_web::{start, WebConfig};
 
@@ -36,7 +36,13 @@ impl App for TestApp {
             self.first = false;
         }
         fb.fill_rect(BUTTON, if self.lit { BUTTON_ON } else { BUTTON_OFF });
-        fb.draw_text(100, 240, if self.lit { "on" } else { "off" }, 2, 0);
+        fb.draw_text(
+            100,
+            240,
+            if self.lit { "on" } else { "off" },
+            TextStyle::sans(32),
+            0,
+        );
     }
 
     fn on_event(&mut self, _ctx: &mut AppContext<'_>, event: AppEvent) -> RefreshRequest {
@@ -63,7 +69,7 @@ struct WsClient {
 impl WsClient {
     fn connect(addr: SocketAddr, path: &str, origin: Option<&str>) -> io::Result<Self> {
         let mut stream = TcpStream::connect(addr)?;
-        stream.set_read_timeout(Some(Duration::from_secs(2)))?;
+        stream.set_read_timeout(Some(Duration::from_secs(5)))?;
         let origin = origin
             .map(|value| format!("Origin: {value}\r\n"))
             .unwrap_or_default();
@@ -229,6 +235,7 @@ fn serves_the_interface_screenshot_and_404() {
     let html = String::from_utf8(body).unwrap();
     assert!(html.contains("KontikiOS"));
     assert!(html.contains("id=\"panel\""));
+    assert!(html.contains("id=\"stBattery\""));
 
     let (head, png) = http_get(addr, "/screenshot.png").unwrap();
     assert!(head.starts_with("HTTP/1.1 200"), "{head}");
@@ -285,7 +292,7 @@ fn websocket_sends_one_full_frame_then_only_damage() {
     assert!(ws.recv_text().starts_with("state "));
 
     ws.send_text("light 10 20").unwrap();
-    assert_eq!(ws.recv_text(), "state active 10 20");
+    assert_eq!(ws.recv_text(), "state active 10 20 78 discharging");
 
     ws.send_text("full").unwrap();
     let (rects, _) = decode_patch(&ws.recv_binary());

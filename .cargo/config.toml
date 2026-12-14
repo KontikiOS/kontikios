@@ -1,0 +1,13 @@
+# Cross-compilation settings for KontikiOS (ARM64 / aarch64).
+#
+# The musl target produces a self-contained static binary that runs on
+# Debian 13 ARM64 without a cross sysroot. scripts/rust-lld locates the
+# rust-lld bundled with the active Rust toolchain.
+[target.aarch64-unknown-linux-musl]
+linker = "scripts/rust-lld"
+
+# Optional glibc target for hosts that have the Debian cross toolchain and
+# qemu-user installed (package names vary by distribution).
+[target.aarch64-unknown-linux-gnu]
+linker = "aarch64-linux-gnu-gcc"
+runner = "qemu-aarch64 -L /usr/aarch64-linux-gnu"

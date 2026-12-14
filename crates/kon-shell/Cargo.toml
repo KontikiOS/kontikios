@@ -1,0 +1,23 @@
+[package]
+name = "kon-shell"
+description = "Minimalist E-Ink home screen and application launcher for KontikiOS"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[features]
+default = ["desktop"]
+desktop = ["kon-cli/desktop"]
+
+[dependencies]
+kon-sdk.workspace = true
+kon-settings.workspace = true
+kon-cli.workspace = true
+
+[dev-dependencies]
+kon-host.workspace = true
+
+[[bin]]
+name = "kon-shell"
+path = "src/main.rs"

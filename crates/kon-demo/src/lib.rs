@@ -6,13 +6,14 @@
 
 use kon_sdk::{
     columns, wrap_text, Align, App, AppContext, AppEvent, Button, ButtonEvent, ButtonStyle,
-    Framebuffer, FrontlightLevel, Label, PowerState, Rect, RefreshRequest, Size, Theme, TouchEvent,
+    Framebuffer, FrontlightLevel, Label, PowerState, Rect, RefreshRequest, Size, TextStyle, Theme,
+    TouchEvent,
 };
 
 const MARGIN: i32 = 72;
 const LINE_HEIGHT: i32 = 36;
 const PAGE_LINES: usize = 22;
-const PAGE_COLS: usize = 70;
+const PAGE_WIDTH: u32 = (1872 - 2 * MARGIN) as u32;
 const BUTTON_COUNT: usize = 5;
 const LIGHT_LEVELS: [u8; 4] = [0, 64, 128, 255];
 
@@ -192,7 +193,7 @@ fn paginate(text: &str) -> Vec<Vec<String>> {
         })
         .collect::<Vec<_>>()
         .join("\n\n");
-    let wrapped = wrap_text(&reflowed, PAGE_COLS);
+    let wrapped = wrap_text(&reflowed, PAGE_WIDTH, TextStyle::sans(30));
     let mut pages: Vec<Vec<String>> = wrapped
         .chunks(PAGE_LINES)
         .map(|chunk| chunk.to_vec())
@@ -272,13 +273,13 @@ impl DemoApp {
                 RefreshRequest::Partial
             }
             Action::Light => {
-                let current = ctx.frontlight.level().white;
+                let current = ctx.frontlight.white;
                 let next = LIGHT_LEVELS
                     .iter()
                     .copied()
                     .find(|level| *level > current)
                     .unwrap_or(LIGHT_LEVELS[0]);
-                ctx.frontlight.set_level(FrontlightLevel {
+                ctx.set_frontlight(FrontlightLevel {
                     white: next,
                     warm: next / 3,
                 });
@@ -295,9 +296,9 @@ impl DemoApp {
 
     fn sleep(&mut self, ctx: &mut AppContext<'_>) {
         self.sleeping = true;
-        self.saved_light = ctx.frontlight.level();
-        ctx.frontlight.set_level(FrontlightLevel::OFF);
-        ctx.power.request(PowerState::Suspended);
+        self.saved_light = ctx.frontlight;
+        ctx.set_frontlight(FrontlightLevel::OFF);
+        ctx.request_power(PowerState::Suspended);
         self.dirty = Dirty::everything();
     }
 
@@ -319,23 +320,23 @@ impl DemoApp {
         fb.fill_rect(header, theme.background);
 
         Label::new("KONTIKIOS / NATIVE READER")
-            .with_scale(2)
+            .with_style(theme.caption)
             .with_color(theme.muted)
-            .with_rect(Rect::new(header.x, header.y, header.width, 24))
+            .with_rect(Rect::new(header.x, header.y, header.width, 32))
             .draw(fb, theme);
         Label::new("The Quiet Screen")
-            .with_scale(theme.heading_scale)
-            .with_rect(Rect::new(header.x, header.y + 40, header.width, 48))
+            .with_style(theme.heading)
+            .with_rect(Rect::new(header.x, header.y + 36, header.width, 66))
             .draw(fb, theme);
         Label::new("A prototype reading surface for grayscale glass")
-            .with_scale(2)
+            .with_style(theme.body)
             .with_color(theme.muted)
-            .with_rect(Rect::new(header.x, header.y + 106, header.width, 20))
+            .with_rect(Rect::new(header.x, header.y + 108, header.width, 40))
             .draw(fb, theme);
         Label::new(format!("{} / {}", self.page + 1, self.pages.len()))
-            .with_scale(3)
+            .with_style(theme.subheading)
             .with_align(Align::Right)
-            .with_rect(Rect::new(header.x, header.y + 48, header.width, 44))
+            .with_rect(Rect::new(header.x, header.y + 44, header.width, 56))
             .draw(fb, theme);
 
         let track = Rect::new(header.x, header.bottom() - 26, header.width, 14);
@@ -354,10 +355,10 @@ impl DemoApp {
         fb.fill_rect(layout.body, theme.background);
         for (index, line) in self.pages[self.page].iter().enumerate() {
             let y = layout.body.y + index as i32 * LINE_HEIGHT;
-            if y + (8 * theme.body_scale) as i32 > layout.body.bottom() {
+            if y + LINE_HEIGHT > layout.body.bottom() {
                 break;
             }
-            fb.draw_text(layout.body.x, y, line, theme.body_scale, theme.text);
+            fb.draw_text(layout.body.x, y, line, theme.body, theme.text);
         }
 
         let footer_rule = Rect::new(
@@ -386,7 +387,7 @@ impl DemoApp {
             light.percent()
         );
         Label::new(left)
-            .with_scale(2)
+            .with_style(theme.caption)
             .with_color(theme.muted)
             .with_rect(Rect::new(
                 layout.status.x,
@@ -396,7 +397,7 @@ impl DemoApp {
             ))
             .draw(fb, theme);
         Label::new("1872 x 1404 | GRAY8")
-            .with_scale(2)
+            .with_style(theme.caption)
             .with_color(theme.muted)
             .with_align(Align::Right)
             .with_rect(layout.status)
@@ -406,9 +407,14 @@ impl DemoApp {
     fn draw_sleep(&self, fb: &mut Framebuffer, screen: Size, theme: &Theme) {
         fb.clear(14);
         let center = Rect::new(0, screen.height as i32 / 2 - 120, screen.width as i32, 240);
-        fb.draw_text_centered(center, "SLEEPING", 8, theme.on_accent);
+        fb.draw_text_centered(
+            center,
+            "SLEEPING",
+            TextStyle::sans_bold(96),
+            theme.on_accent,
+        );
         let hint = Rect::new(0, screen.height as i32 / 2 + 120, screen.width as i32, 48);
-        fb.draw_text_centered(hint, "Tap anywhere to wake", 3, theme.muted);
+        fb.draw_text_centered(hint, "Tap anywhere to wake", theme.body, theme.muted);
     }
 }
 
@@ -426,7 +432,7 @@ impl App for DemoApp {
             return;
         }
 
-        self.sync_labels(ctx.frontlight.level());
+        self.sync_labels(ctx.frontlight);
         let layout = compute_layout(ctx.screen);
         for (button, rect) in self.buttons.iter_mut().zip(layout.buttons) {
             button.rect = rect;
@@ -442,7 +448,7 @@ impl App for DemoApp {
             self.draw_body(fb, &layout, ctx.theme);
         }
         if self.dirty.status {
-            self.draw_status(fb, &layout, ctx.theme, ctx.frontlight.level());
+            self.draw_status(fb, &layout, ctx.theme, ctx.frontlight);
         }
         for (index, button) in self.buttons.iter().enumerate() {
             if self.dirty.buttons[index] {
@@ -457,7 +463,7 @@ impl App for DemoApp {
         match event {
             AppEvent::Power(PowerState::Active) if self.sleeping => {
                 self.sleeping = false;
-                ctx.frontlight.set_level(self.saved_light);
+                ctx.set_frontlight(self.saved_light);
                 self.dirty = Dirty::everything();
                 RefreshRequest::Full
             }
@@ -466,6 +472,15 @@ impl App for DemoApp {
                 RefreshRequest::Full
             }
             AppEvent::Power(_) => RefreshRequest::None,
+            AppEvent::Frontlight(level) => {
+                if self.sleeping {
+                    return RefreshRequest::None;
+                }
+                self.dirty.status = true;
+                self.dirty.buttons[3] = true;
+                self.buttons[3].label = format!("Light: {}%", level.percent());
+                RefreshRequest::Partial
+            }
             AppEvent::Back if !self.sleeping => self.activate(Action::Previous, ctx),
             AppEvent::Back => RefreshRequest::None,
             AppEvent::Touch(touch) => self.handle_touch(ctx, touch),
@@ -500,10 +515,23 @@ impl DemoApp {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kon_sdk::{Frontlight, Power, TouchPhase};
+    use kon_sdk::{Battery, BatteryInfo, BatteryState, Frontlight, Power, TouchPhase};
 
     struct TestFrontlight(FrontlightLevel);
     struct TestPower(PowerState);
+    struct TestBattery(BatteryInfo);
+
+    impl Default for TestBattery {
+        fn default() -> Self {
+            Self(BatteryInfo::new(78, BatteryState::Discharging))
+        }
+    }
+
+    impl Battery for TestBattery {
+        fn info(&self) -> BatteryInfo {
+            self.0
+        }
+    }
 
     impl Frontlight for TestFrontlight {
         fn level(&self) -> FrontlightLevel {
@@ -527,13 +555,9 @@ mod tests {
         theme: &'a Theme,
         frontlight: &'a mut TestFrontlight,
         power: &'a mut TestPower,
+        battery: &'a TestBattery,
     ) -> AppContext<'a> {
-        AppContext {
-            screen: Size::new(1872, 1404),
-            theme,
-            frontlight,
-            power,
-        }
+        AppContext::new(Size::new(1872, 1404), theme, frontlight, power, battery)
     }
 
     fn touch(phase: TouchPhase, rect: Rect) -> TouchEvent {
@@ -551,14 +575,15 @@ mod tests {
         theme: &Theme,
         frontlight: &mut TestFrontlight,
         power: &mut TestPower,
+        battery: &TestBattery,
     ) -> RefreshRequest {
         let rect = app.buttons[index].rect;
         {
-            let mut ctx = context(theme, frontlight, power);
+            let mut ctx = context(theme, frontlight, power, battery);
             let request = app.on_event(&mut ctx, AppEvent::Touch(touch(TouchPhase::Down, rect)));
             assert_eq!(request, RefreshRequest::Partial);
         }
-        let mut ctx = context(theme, frontlight, power);
+        let mut ctx = context(theme, frontlight, power, battery);
         app.on_event(&mut ctx, AppEvent::Touch(touch(TouchPhase::Up, rect)))
     }
 
@@ -567,14 +592,15 @@ mod tests {
         let theme = Theme::default();
         let mut frontlight = TestFrontlight(FrontlightLevel::OFF);
         let mut power = TestPower(PowerState::Active);
+        let battery = TestBattery::default();
         let mut app = DemoApp::new();
         let mut fb = Framebuffer::new(Size::new(1872, 1404));
 
         {
-            let ctx = context(&theme, &mut frontlight, &mut power);
+            let ctx = context(&theme, &mut frontlight, &mut power, &battery);
             app.draw(&ctx, &mut fb);
         }
-        let request = click(&mut app, 1, &theme, &mut frontlight, &mut power);
+        let request = click(&mut app, 1, &theme, &mut frontlight, &mut power, &battery);
         assert_eq!(app.page, 1);
         assert_eq!(request, RefreshRequest::Partial);
     }
@@ -584,19 +610,20 @@ mod tests {
         let theme = Theme::default();
         let mut frontlight = TestFrontlight(FrontlightLevel::OFF);
         let mut power = TestPower(PowerState::Active);
+        let battery = TestBattery::default();
         let mut app = DemoApp::new();
         let mut fb = Framebuffer::new(Size::new(1872, 1404));
         {
-            let ctx = context(&theme, &mut frontlight, &mut power);
+            let ctx = context(&theme, &mut frontlight, &mut power, &battery);
             app.draw(&ctx, &mut fb);
         }
         fb.take_damage();
 
-        let request = click(&mut app, 3, &theme, &mut frontlight, &mut power);
+        let request = click(&mut app, 3, &theme, &mut frontlight, &mut power, &battery);
         assert_eq!(request, RefreshRequest::Partial);
         assert_eq!(frontlight.0.white, 64);
         {
-            let ctx = context(&theme, &mut frontlight, &mut power);
+            let ctx = context(&theme, &mut frontlight, &mut power, &battery);
             app.draw(&ctx, &mut fb);
         }
         let damage = fb.take_damage().area();
@@ -612,17 +639,18 @@ mod tests {
             warm: 60,
         });
         let mut power = TestPower(PowerState::Active);
+        let battery = TestBattery::default();
         let mut app = DemoApp::new();
         let mut fb = Framebuffer::new(Size::new(1872, 1404));
         {
-            let ctx = context(&theme, &mut frontlight, &mut power);
+            let ctx = context(&theme, &mut frontlight, &mut power, &battery);
             app.draw(&ctx, &mut fb);
         }
 
-        click(&mut app, 3, &theme, &mut frontlight, &mut power);
+        click(&mut app, 3, &theme, &mut frontlight, &mut power, &battery);
         assert_eq!(frontlight.0.white, 255);
 
-        click(&mut app, 3, &theme, &mut frontlight, &mut power);
+        click(&mut app, 3, &theme, &mut frontlight, &mut power, &battery);
         assert_eq!(frontlight.0.white, 0);
     }
 
@@ -631,31 +659,32 @@ mod tests {
         let theme = Theme::default();
         let mut frontlight = TestFrontlight(FrontlightLevel::OFF);
         let mut power = TestPower(PowerState::Active);
+        let battery = TestBattery::default();
         let mut app = DemoApp::new();
         let mut fb = Framebuffer::new(Size::new(1872, 1404));
         {
-            let ctx = context(&theme, &mut frontlight, &mut power);
+            let ctx = context(&theme, &mut frontlight, &mut power, &battery);
             app.draw(&ctx, &mut fb);
         }
 
-        click(&mut app, 3, &theme, &mut frontlight, &mut power);
+        click(&mut app, 3, &theme, &mut frontlight, &mut power, &battery);
         assert_eq!(frontlight.0.white, 64);
 
-        let request = click(&mut app, 4, &theme, &mut frontlight, &mut power);
+        let request = click(&mut app, 4, &theme, &mut frontlight, &mut power, &battery);
         assert_eq!(request, RefreshRequest::Full);
         assert!(app.sleeping);
         assert_eq!(power.0, PowerState::Suspended);
         assert_eq!(frontlight.0, FrontlightLevel::OFF);
 
         {
-            let ctx = context(&theme, &mut frontlight, &mut power);
+            let ctx = context(&theme, &mut frontlight, &mut power, &battery);
             app.draw(&ctx, &mut fb);
         }
         assert_eq!(fb.pixel(0, 0), Some(14));
         assert_eq!(fb.take_damage().area(), 1872 * 1404);
 
         let request = {
-            let mut ctx = context(&theme, &mut frontlight, &mut power);
+            let mut ctx = context(&theme, &mut frontlight, &mut power, &battery);
             app.on_event(&mut ctx, AppEvent::Power(PowerState::Active))
         };
         assert_eq!(request, RefreshRequest::Full);
@@ -663,7 +692,7 @@ mod tests {
         assert_eq!(frontlight.0.white, 64);
 
         {
-            let ctx = context(&theme, &mut frontlight, &mut power);
+            let ctx = context(&theme, &mut frontlight, &mut power, &battery);
             app.draw(&ctx, &mut fb);
         }
         assert_eq!(fb.pixel(0, 0), Some(theme.background));
@@ -674,17 +703,18 @@ mod tests {
         let theme = Theme::default();
         let mut frontlight = TestFrontlight(FrontlightLevel::OFF);
         let mut power = TestPower(PowerState::Active);
+        let battery = TestBattery::default();
         let mut app = DemoApp::new();
         let mut fb = Framebuffer::new(Size::new(1872, 1404));
         {
-            let ctx = context(&theme, &mut frontlight, &mut power);
+            let ctx = context(&theme, &mut frontlight, &mut power, &battery);
             app.draw(&ctx, &mut fb);
         }
-        click(&mut app, 1, &theme, &mut frontlight, &mut power);
+        click(&mut app, 1, &theme, &mut frontlight, &mut power, &battery);
         assert_eq!(app.page, 1);
 
         let request = {
-            let mut ctx = context(&theme, &mut frontlight, &mut power);
+            let mut ctx = context(&theme, &mut frontlight, &mut power, &battery);
             app.on_event(&mut ctx, AppEvent::Back)
         };
         assert_eq!(request, RefreshRequest::Partial);
@@ -696,15 +726,16 @@ mod tests {
         let theme = Theme::default();
         let mut frontlight = TestFrontlight(FrontlightLevel::OFF);
         let mut power = TestPower(PowerState::Active);
+        let battery = TestBattery::default();
         let mut app = DemoApp::new();
         let mut fb = Framebuffer::new(Size::new(1872, 1404));
         {
-            let ctx = context(&theme, &mut frontlight, &mut power);
+            let ctx = context(&theme, &mut frontlight, &mut power, &battery);
             app.draw(&ctx, &mut fb);
         }
 
         let request = {
-            let mut ctx = context(&theme, &mut frontlight, &mut power);
+            let mut ctx = context(&theme, &mut frontlight, &mut power, &battery);
             app.on_event(&mut ctx, AppEvent::Power(PowerState::Suspended))
         };
         assert_eq!(request, RefreshRequest::Full);
@@ -717,18 +748,19 @@ mod tests {
         let theme = Theme::default();
         let mut frontlight = TestFrontlight(FrontlightLevel::OFF);
         let mut power = TestPower(PowerState::Active);
+        let battery = TestBattery::default();
         let mut app = DemoApp::new();
         let mut fb = Framebuffer::new(Size::new(1872, 1404));
         {
-            let ctx = context(&theme, &mut frontlight, &mut power);
+            let ctx = context(&theme, &mut frontlight, &mut power, &battery);
             app.draw(&ctx, &mut fb);
         }
 
-        let request = click(&mut app, 2, &theme, &mut frontlight, &mut power);
+        let request = click(&mut app, 2, &theme, &mut frontlight, &mut power, &battery);
         assert_eq!(request, RefreshRequest::Partial);
         assert!(app.full_refresh);
 
-        let request = click(&mut app, 1, &theme, &mut frontlight, &mut power);
+        let request = click(&mut app, 1, &theme, &mut frontlight, &mut power, &battery);
         assert_eq!(request, RefreshRequest::Full);
     }
 
