@@ -3,7 +3,7 @@
 
 use std::env;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use konctl::allowlist::{check_write_allowlist, HardwareArea, WriteProfile, WriteRequest};
@@ -11,6 +11,10 @@ use konctl::backup::{parse_manifest_tsv, verify_backup_directory};
 use konctl::device::KONTIKI2_TOTAL_SECTORS;
 use konctl::gpt::{kontiki2_reference_gpt, parse_gpt, verify_kontiki2_layout};
 use konctl::image::{verify_image_file, ImageKind, ImageSpec};
+use konctl::install::{
+    boot_once, confirm_boot, manual_rollback, parse_install_manifest, plan_install, recover,
+    run_install, FaultPoint, FileBackend, PlanInput, RecoveryOutcome,
+};
 use konctl::preflight::{verify_ram_preflight, RamPreflightState};
 use konctl::state::{Slot, SlotState};
 
@@ -24,6 +28,13 @@ fn print_help() {
            konctl verify-image <image_file> --sha256 <hex> --kind <rootfs|boot> --max-bytes <n>\n  \
            konctl preflight-check --cmdline <str> --root-fstype <str> --ro-guard <bool> --mmc-ro <bool> --ram-boot <bool> --android-return <bool>\n  \
            konctl slot-sim <state_a> <state_b> <step|confirm|stage-a|stage-b|rollback>\n  \
+           konctl verify-manifest <install-manifest.txt> [--gpt-main <bin>] [--gpt-backup <bin>]\n  \
+           konctl plan-install --manifest <install-manifest.txt> [--image <file>] [--free-bytes <n>] [--gpt-main <bin>] [--gpt-backup <bin>] [--backup-manifest <tsv>] [--backup-dir <dir>]\n  \
+           konctl install-file --manifest <install-manifest.txt> --image <file> --target <dir> --free-bytes <n> [--backup-manifest <tsv>] [--backup-dir <dir>] [--fault <none|during-image-write|corrupt-after-write|before-rename|before-state-write|after-state-staged>]\n  \
+           konctl install-recover --target <dir>\n  \
+           konctl install-boot-once --target <dir>\n  \
+           konctl install-confirm --target <dir>\n  \
+           konctl install-rollback --target <dir>\n  \
            konctl restore-plan --phase <ram|phase1|phase2>"
     );
 }
@@ -38,6 +49,60 @@ fn parse_bool(s: &str) -> Result<bool, String> {
         "false" | "0" | "no" => Ok(false),
         _ => Err(format!("invalid boolean '{s}'")),
     }
+}
+
+fn load_gpt(args: &[String]) -> Result<konctl::gpt::GptTable, String> {
+    match arg_val(args, "--gpt-main") {
+        Some(p) => {
+            let primary = fs::read(p).map_err(|e| e.to_string())?;
+            let backup = match arg_val(args, "--backup") {
+                Some(b) => Some(fs::read(b).map_err(|e| e.to_string())?),
+                _ => match arg_val(args, "--gpt-backup") {
+                    Some(b) => Some(fs::read(b).map_err(|e| e.to_string())?),
+                    None => None,
+                },
+            };
+            parse_gpt(&primary, backup.as_deref(), KONTIKI2_TOTAL_SECTORS).map_err(|e| e.to_string())
+        }
+        None => Ok(kontiki2_reference_gpt()),
+    }
+}
+
+fn load_backup_entries(
+    args: &[String],
+) -> Result<Option<Vec<konctl::backup::BackupEntry>>, String> {
+    match arg_val(args, "--backup-manifest") {
+        Some(p) => {
+            let tsv = fs::read_to_string(p).map_err(|e| e.to_string())?;
+            Ok(Some(parse_manifest_tsv(&tsv).map_err(|e| e.to_string())?))
+        }
+        None => Ok(None),
+    }
+}
+
+fn load_manifest(args: &[String]) -> Result<konctl::install::InstallManifest, String> {
+    let path = arg_val(args, "--manifest")
+        .or_else(|| args.get(2).cloned())
+        .ok_or("missing --manifest <install-manifest.txt>")?;
+    let text = fs::read_to_string(&path).map_err(|e| e.to_string())?;
+    parse_install_manifest(&text).map_err(|e| e.to_string())
+}
+
+fn file_backend(args: &[String], free_bytes: u64) -> Result<FileBackend, String> {
+    let target = arg_val(args, "--target").ok_or("missing --target <dir>")?;
+    // FileBackend rejects /dev and mmcblk paths itself.
+    FileBackend::new(PathBuf::from(target), free_bytes).map_err(|e| e.to_string())
+}
+
+fn describe_state(state: &SlotState) -> String {
+    format!(
+        "seq={} active={} fallback={} try_count={} healthy={}",
+        state.seq,
+        state.active_slot.as_str(),
+        state.fallback_slot.as_str(),
+        state.try_count,
+        state.active_healthy
+    )
 }
 
 fn run(args: &[String]) -> Result<(), String> {
@@ -182,6 +247,108 @@ fn run(args: &[String]) -> Result<(), String> {
             fs::write(target_file, next.serialize()).map_err(|e| e.to_string())?;
             println!("Updated {target_file}: seq={}, active={}, try_count={}, healthy={}",
                      next.seq, next.active_slot.as_str(), next.try_count, next.active_healthy);
+            Ok(())
+        }
+        "verify-manifest" => {
+            let gpt = load_gpt(args)?;
+            let m = load_manifest(args)?;
+            m.validate_against(&gpt).map_err(|e| e.to_string())?;
+            println!(
+                "OK: install manifest valid (tx={}, device={}, target={} slot={})",
+                m.transaction_id,
+                m.device,
+                m.target_partition,
+                m.target_slot.as_str()
+            );
+            Ok(())
+        }
+        "plan-install" => {
+            let gpt = load_gpt(args)?;
+            let m = load_manifest(args)?;
+            let entries = load_backup_entries(args)?;
+            let free: Option<u64> = arg_val(args, "--free-bytes")
+                .map(|s| s.parse::<u64>())
+                .transpose()
+                .map_err(|e: std::num::ParseIntError| e.to_string())?;
+            let image = arg_val(args, "--image").map(PathBuf::from);
+            let plan = plan_install(
+                &m,
+                &PlanInput {
+                    gpt: &gpt,
+                    free_bytes: free,
+                    backup_entries: entries.as_deref(),
+                    backup_dir: arg_val(args, "--backup-dir").as_deref().map(Path::new),
+                    image_path: image.as_deref(),
+                },
+            )
+            .map_err(|e| e.to_string())?;
+            print!("{}", plan.to_text());
+            Ok(())
+        }
+        "install-file" => {
+            let gpt = load_gpt(args)?;
+            let m = load_manifest(args)?;
+            let entries = load_backup_entries(args)?;
+            let free: u64 = arg_val(args, "--free-bytes")
+                .ok_or("missing --free-bytes <n> (pass free space of the target directory, e.g. from `df`)")?
+                .parse::<u64>()
+                .map_err(|e| e.to_string())?;
+            let image = PathBuf::from(arg_val(args, "--image").ok_or("missing --image <file>")?);
+            let fault = match arg_val(args, "--fault").as_deref() {
+                None | Some("none") => FaultPoint::None,
+                Some(s) => FaultPoint::parse(s).ok_or_else(|| format!("invalid --fault '{s}'"))?,
+            };
+            let mut backend = file_backend(args, free)?;
+            let report = run_install(
+                &mut backend,
+                &m,
+                &gpt,
+                &image,
+                entries.as_deref(),
+                arg_val(args, "--backup-dir").as_deref().map(Path::new),
+                fault,
+            )
+            .map_err(|e| e.to_string())?;
+            println!(
+                "STAGED (file backend only): tx={} target_slot={} phase={}\n  state: {}",
+                report.plan.transaction_id,
+                report.plan.target_slot.as_str(),
+                report.phase.as_str(),
+                describe_state(&report.staged_state)
+            );
+            Ok(())
+        }
+        "install-recover" => {
+            let mut backend = file_backend(args, u64::MAX)?;
+            let r = recover(&mut backend).map_err(|e| e.to_string())?;
+            let outcome = match r.outcome {
+                RecoveryOutcome::Fresh => "fresh (no install state)",
+                RecoveryOutcome::InterruptedBeforeCommit => "interrupted before commit (previous healthy slot kept)",
+                RecoveryOutcome::PendingBoot => "pending boot (try_count left for the boot path)",
+                RecoveryOutcome::HealthyConfirmed => "healthy confirmed slot",
+            };
+            println!(
+                "RECOVERY: {outcome}\n  active_slot={:?} pending_try_count={:?} cleaned={:?}",
+                r.active_slot, r.pending_try_count, r.cleaned
+            );
+            Ok(())
+        }
+        "install-boot-once" => {
+            let mut backend = file_backend(args, u64::MAX)?;
+            let (slot, state) = boot_once(&mut backend).map_err(|e| e.to_string())?;
+            println!("BOOT slot={} state: {}", slot.as_str(), describe_state(&state));
+            Ok(())
+        }
+        "install-confirm" => {
+            let mut backend = file_backend(args, u64::MAX)?;
+            let state = confirm_boot(&mut backend).map_err(|e| e.to_string())?;
+            println!("CONFIRMED state: {}", describe_state(&state));
+            Ok(())
+        }
+        "install-rollback" => {
+            let mut backend = file_backend(args, u64::MAX)?;
+            let state = manual_rollback(&mut backend).map_err(|e| e.to_string())?;
+            println!("ROLLED BACK state: {}", describe_state(&state));
             Ok(())
         }
         "restore-plan" => {
