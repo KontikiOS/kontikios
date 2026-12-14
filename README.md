@@ -41,23 +41,41 @@ KontikiOS aims to replace Android with a clean, owner-controlled native Linux en
 `sdk-bootstrap` adds a host-testable native userspace stack for KontikiOS:
 
 - `kon-hal` — backend-independent display, touch, frontlight and power traits
-- `kon-render` — Gray8 framebuffer, clipping, bitmap text, dirty rectangles, dithering
+- `kon-render` — Gray8 framebuffer, clipping, bitmap text, dirty rectangles, dithering, PNG
 - `kon-ui` — retained button and label widgets, stack/column layout, text wrapping and theme
 - `kon-sdk` — public `App` interface and event/refresh contract
+- `kon-host` — backend-neutral event loop, pointer/wake rules and refresh stats
 - `kon-sim` — desktop simulator: mouse-as-touch, PGM screenshots, damage overlay
+- `kon-sim-web` — browser simulator: HTTP + WebSocket, damage-only pixel patches
 - `kon-demo` — event-driven reading demo
 
 ```sh
+# Desktop window (needs X11/Wayland)
 cargo run -p kon-demo                 # 936x702 view of the 1872x1404 panel
 cargo run -p kon-demo -- --scale 1    # full-resolution window
-cargo run -p kon-demo --example headless   # no display: writes headless-frame.pgm
+
+# Browser simulator (works on a headless laptop)
+cargo run -p kon-demo -- --web                 # http://127.0.0.1:7800/
+cargo run -p kon-demo -- --web --bind 0.0.0.0 --port 7800 --token s3cret
+
+# One frame, no window and no server
+cargo run -p kon-demo -- --headless --out frame.png   # or .pgm
+
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 ```
 
-Simulator keys: left mouse = touch, `S` = screenshot, `D` = damage overlay,
-`F` = full refresh, `Q`/`Esc` = quit. This is a host-only prototype: it does
-not touch the device, a kernel E-Ink driver or waveform hardware.
+Desktop keys: left mouse = touch, `S` = PGM screenshot, `D` = damage overlay,
+`F` = full refresh, `P` = sleep/wake, `B` = back, `Q`/`Esc` = quit.
+
+The web UI shows the virtual panel, Power/Back, cold and warm frontlight
+sliders, zoom, damage visualization, a forced full refresh, PNG download and
+refresh statistics. It defaults to loopback; from another machine use SSH
+forwarding (`ssh -L 7800:127.0.0.1:7800 <user>@<laptop>`) or set `--token`
+before exposing a bind address.
+
+This is a host-only prototype: it does not touch the device, a kernel E-Ink
+driver or waveform hardware.
 
 See [Native SDK Architecture](docs/architecture/native-sdk.md).
 
