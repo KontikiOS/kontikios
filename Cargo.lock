@@ -209,6 +209,7 @@ dependencies = [
 name = "kon-demo"
 version = "0.1.0"
 dependencies = [
+ "kon-host",
  "kon-sdk",
  "kon-sim",
 ]

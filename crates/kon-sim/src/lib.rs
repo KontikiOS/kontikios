@@ -18,5 +18,6 @@ mod scale;
 pub use capture::write_pgm;
 pub use display::SimDisplay;
 pub use kon_host::{MemoryFrontlight as SimFrontlight, MemoryPower as SimPower};
+pub use kon_render::{encode_png, write_png};
 pub use runner::{run, SimConfig, SimError};
 pub use scale::window_to_panel;

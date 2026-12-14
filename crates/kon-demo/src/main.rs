@@ -1,9 +1,35 @@
-//! Simulator launcher for the KontikiOS demo reader.
+//! Launcher for the KontikiOS demo reader.
 
 use std::io;
+use std::path::PathBuf;
 
-fn parse_config() -> Result<kon_sim::SimConfig, io::Error> {
-    let mut config = kon_sim::SimConfig::default();
+use kon_host::Host;
+use kon_sdk::{DisplayInfo, Theme};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Desktop,
+    Headless,
+}
+
+struct Cli {
+    mode: Mode,
+    scale: u32,
+    out: PathBuf,
+}
+
+impl Default for Cli {
+    fn default() -> Self {
+        Self {
+            mode: Mode::Desktop,
+            scale: 2,
+            out: PathBuf::from("kon-frame.png"),
+        }
+    }
+}
+
+fn parse() -> Result<Cli, io::Error> {
+    let mut cli = Cli::default();
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -11,16 +37,22 @@ fn parse_config() -> Result<kon_sim::SimConfig, io::Error> {
                 let value = args.next().ok_or_else(|| {
                     io::Error::new(io::ErrorKind::InvalidInput, "--scale needs a value")
                 })?;
-                config.scale = value.parse().map_err(|_| {
+                cli.scale = value.parse().map_err(|_| {
                     io::Error::new(
                         io::ErrorKind::InvalidInput,
                         "scale must be a positive integer",
                     )
                 })?;
             }
+            "--headless" => cli.mode = Mode::Headless,
+            "--out" => {
+                let value = args.next().ok_or_else(|| {
+                    io::Error::new(io::ErrorKind::InvalidInput, "--out needs a path")
+                })?;
+                cli.out = PathBuf::from(value);
+            }
             "--help" | "-h" => {
-                println!("usage: kon-demo [--scale N]");
-                println!("  --scale 2  show the 1872x1404 panel in a 936x702 window (default)");
+                print_help();
                 std::process::exit(0);
             }
             other => {
@@ -31,18 +63,69 @@ fn parse_config() -> Result<kon_sim::SimConfig, io::Error> {
             }
         }
     }
-    Ok(config)
+    Ok(cli)
+}
+
+fn print_help() {
+    println!("usage: kon-demo [MODE] [OPTIONS]");
+    println!();
+    println!("Modes:");
+    println!("  (default)        desktop window (minifb)");
+    println!("  --headless       render one frame to disk, no window");
+    println!();
+    println!("Options:");
+    println!("  --scale N        desktop window scale (default 2)");
+    println!("  --out PATH       headless output: .png (default) or .pgm");
 }
 
 fn main() {
-    if let Err(error) = run_demo() {
+    if let Err(error) = run() {
         eprintln!("kon-demo: {error}");
         std::process::exit(1);
     }
 }
 
-fn run_demo() -> Result<(), Box<dyn std::error::Error>> {
-    let config = parse_config()?;
-    kon_sim::run(kon_demo::DemoApp::new(), config)?;
+fn run() -> Result<(), Box<dyn std::error::Error>> {
+    let cli = parse()?;
+    match cli.mode {
+        Mode::Desktop => {
+            let config = kon_sim::SimConfig {
+                scale: cli.scale,
+                ..kon_sim::SimConfig::default()
+            };
+            kon_sim::run(kon_demo::DemoApp::new(), config)?;
+        }
+        Mode::Headless => render_frame(&cli.out)?,
+    }
+    Ok(())
+}
+
+fn render_frame(path: &std::path::Path) -> Result<(), Box<dyn std::error::Error>> {
+    let screen = DisplayInfo::KONTIKI2.size;
+    let mut host = Host::new(
+        kon_demo::DemoApp::new(),
+        screen,
+        Theme::default(),
+        kon_sim::SimFrontlight::default(),
+        kon_sim::SimPower::default(),
+    );
+    host.start();
+
+    if path.extension().is_some_and(|ext| ext == "pgm") {
+        kon_sim::write_pgm(
+            path,
+            screen.width,
+            screen.height,
+            host.framebuffer().pixels(),
+        )?;
+    } else {
+        kon_sim::write_png(
+            path,
+            screen.width,
+            screen.height,
+            host.framebuffer().pixels(),
+        )?;
+    }
+    println!("wrote {}", path.display());
     Ok(())
 }
