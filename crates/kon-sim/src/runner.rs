@@ -5,12 +5,12 @@ use std::path::PathBuf;
 
 use kon_hal::{Display, Point, RefreshMode};
 use kon_host::{Host, Update};
-use kon_sdk::{App, Frontlight, Power, Theme};
+use kon_sdk::{App, Battery, Frontlight, Power, Theme};
 use minifb::{Key, KeyRepeat, MouseButton, MouseMode};
 
 use crate::display::SimDisplay;
 use crate::scale::window_to_panel;
-use crate::{SimFrontlight, SimPower};
+use crate::{SimBattery, SimFrontlight, SimPower};
 
 #[derive(Debug, Clone)]
 pub struct SimConfig {
@@ -88,6 +88,7 @@ pub fn run<A: App>(app: A, config: SimConfig) -> Result<(), SimError> {
         Theme::default(),
         SimFrontlight::default(),
         SimPower::default(),
+        SimBattery::default(),
     );
     let update = host.start();
     present(&mut display, &host, &update)?;
@@ -172,9 +173,9 @@ pub fn run<A: App>(app: A, config: SimConfig) -> Result<(), SimError> {
     Ok(())
 }
 
-fn present<A: App, F: Frontlight, P: Power>(
+fn present<A: App, F: Frontlight, P: Power, B: Battery>(
     display: &mut SimDisplay,
-    host: &Host<A, F, P>,
+    host: &Host<A, F, P, B>,
     update: &Update,
 ) -> Result<(), SimError> {
     if let Some(mode) = update.mode {

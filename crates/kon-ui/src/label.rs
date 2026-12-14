@@ -1,7 +1,7 @@
 //! A stateless text label with horizontal alignment.
 
 use kon_hal::Rect;
-use kon_render::{measure_text, Framebuffer};
+use kon_render::{measure_text, Framebuffer, TextStyle};
 
 use crate::theme::Theme;
 
@@ -16,7 +16,7 @@ pub enum Align {
 pub struct Label {
     pub rect: Rect,
     pub text: String,
-    pub scale: u32,
+    pub style: TextStyle,
     pub align: Align,
     /// Overrides the theme text color when set.
     pub color: Option<u8>,
@@ -27,7 +27,7 @@ impl Label {
         Self {
             rect: Rect::default(),
             text: text.into(),
-            scale: 2,
+            style: TextStyle::sans(30),
             align: Align::Left,
             color: None,
         }
@@ -38,8 +38,8 @@ impl Label {
         self
     }
 
-    pub fn with_scale(mut self, scale: u32) -> Self {
-        self.scale = scale;
+    pub fn with_style(mut self, style: TextStyle) -> Self {
+        self.style = style;
         self
     }
 
@@ -54,7 +54,7 @@ impl Label {
     }
 
     pub fn draw(&self, fb: &mut Framebuffer, theme: &Theme) {
-        let size = measure_text(&self.text, self.scale);
+        let size = measure_text(&self.text, self.style);
         let x = match self.align {
             Align::Left => self.rect.x,
             Align::Center => self.rect.x + (self.rect.width - size.width as i32) / 2,
@@ -65,7 +65,7 @@ impl Label {
             x,
             y,
             &self.text,
-            self.scale,
+            self.style,
             self.color.unwrap_or(theme.text),
         );
     }
@@ -79,24 +79,32 @@ mod tests {
     #[test]
     fn right_aligned_label_ends_at_the_rect_edge() {
         let theme = Theme::default();
-        let mut fb = Framebuffer::new(Size::new(200, 40));
+        let mut fb = Framebuffer::new(Size::new(240, 60));
         let label = Label::new("12")
-            .with_scale(2)
+            .with_style(theme.body)
             .with_align(Align::Right)
-            .with_rect(Rect::new(0, 0, 200, 40));
+            .with_rect(Rect::new(0, 0, 240, 60));
         label.draw(&mut fb, &theme);
-        assert!(fb.damage().rects().iter().any(|rect| rect.right() == 200));
+        let measured = measure_text("12", theme.body).width as i32;
+        assert!(fb
+            .damage()
+            .rects()
+            .iter()
+            .all(|rect| rect.x >= 240 - measured && rect.right() <= 240));
     }
 
     #[test]
-    fn center_alignment_uses_half_the_width() {
+    fn center_alignment_keeps_text_inside_the_rect() {
         let theme = Theme::default();
-        let mut fb = Framebuffer::new(Size::new(200, 40));
+        let mut fb = Framebuffer::new(Size::new(240, 60));
         let label = Label::new("AB")
-            .with_scale(2)
+            .with_style(theme.body)
             .with_align(Align::Center)
-            .with_rect(Rect::new(0, 0, 200, 40));
+            .with_rect(Rect::new(0, 0, 240, 60));
         label.draw(&mut fb, &theme);
-        assert!(fb.damage().rects().iter().any(|rect| rect.x == 84));
+        let measured = measure_text("AB", theme.body).width as i32;
+        let left = (240 - measured) / 2;
+        let damage_left = fb.damage().rects().iter().map(|rect| rect.x).min().unwrap();
+        assert!((damage_left - left).abs() <= 4);
     }
 }

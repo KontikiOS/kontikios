@@ -1,0 +1,18 @@
+[package]
+name = "kon-settings"
+description = "Settings application for KontikiOS with virtual HAL controls"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+kon-sdk.workspace = true
+kon-cli.workspace = true
+
+[features]
+default = ["desktop"]
+desktop = ["kon-cli/desktop"]
+
+[dev-dependencies]
+kon-host.workspace = true

@@ -1,8 +1,9 @@
 //! A retained touch button with explicit redraw reporting.
 
-use kon_hal::{Rect, TouchEvent, TouchPhase};
+use kon_hal::{Rect, TouchEvent};
 use kon_render::Framebuffer;
 
+use crate::capture::{PressCapture, PressEvent};
 use crate::theme::Theme;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -30,8 +31,7 @@ pub struct Button {
     pub label: String,
     pub style: ButtonStyle,
     pub enabled: bool,
-    pressed: bool,
-    pointer: Option<u32>,
+    capture: PressCapture,
 }
 
 impl Button {
@@ -41,8 +41,7 @@ impl Button {
             label: label.into(),
             style,
             enabled: true,
-            pressed: false,
-            pointer: None,
+            capture: PressCapture::default(),
         }
     }
 
@@ -52,53 +51,16 @@ impl Button {
     }
 
     pub const fn is_pressed(&self) -> bool {
-        self.pressed
+        self.capture.is_pressed()
     }
 
     /// Handles one contact. A press captures the pointer id, so a finger that
     /// slides off the button cancels the activation.
     pub fn handle(&mut self, event: TouchEvent) -> ButtonEvent {
-        if !self.enabled {
-            return ButtonEvent::Ignored;
-        }
-
-        match event.phase {
-            TouchPhase::Down => {
-                if self.pointer.is_some()
-                    || !self.rect.contains(kon_hal::Point::new(event.x, event.y))
-                {
-                    return ButtonEvent::Ignored;
-                }
-                self.pointer = Some(event.id);
-                self.pressed = true;
-                ButtonEvent::Changed
-            }
-            TouchPhase::Move => {
-                if self.pointer != Some(event.id) {
-                    return ButtonEvent::Ignored;
-                }
-                let inside = self.rect.contains(kon_hal::Point::new(event.x, event.y));
-                if inside == self.pressed {
-                    ButtonEvent::Ignored
-                } else {
-                    self.pressed = inside;
-                    ButtonEvent::Changed
-                }
-            }
-            TouchPhase::Up => {
-                if self.pointer != Some(event.id) {
-                    return ButtonEvent::Ignored;
-                }
-                let inside = self.rect.contains(kon_hal::Point::new(event.x, event.y));
-                let clicked = self.pressed && inside;
-                self.pointer = None;
-                self.pressed = false;
-                if clicked {
-                    ButtonEvent::Clicked
-                } else {
-                    ButtonEvent::Changed
-                }
-            }
+        match self.capture.handle(self.rect, self.enabled, event) {
+            PressEvent::Ignored => ButtonEvent::Ignored,
+            PressEvent::Changed => ButtonEvent::Changed,
+            PressEvent::Clicked => ButtonEvent::Clicked,
         }
     }
 
@@ -106,7 +68,7 @@ impl Button {
         let (background, foreground, border) = if !self.enabled {
             (theme.surface, theme.muted, theme.muted)
         } else {
-            match (self.style, self.pressed) {
+            match (self.style, self.is_pressed()) {
                 (ButtonStyle::Filled, false) => (theme.accent, theme.on_accent, theme.accent),
                 (ButtonStyle::Filled, true) => (theme.on_accent, theme.accent, theme.accent),
                 (ButtonStyle::Outline, false) => (theme.background, theme.text, theme.border),
@@ -116,13 +78,16 @@ impl Button {
 
         fb.fill_rect(self.rect, background);
         fb.stroke_rect(self.rect, 3, border);
-        fb.draw_text_centered(self.rect, &self.label, theme.button_scale, foreground);
+        fb.push_clip(self.rect);
+        fb.draw_text_centered(self.rect, &self.label, theme.button, foreground);
+        fb.pop_clip();
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use kon_hal::TouchPhase;
 
     fn touch(phase: TouchPhase, x: i32, y: i32) -> TouchEvent {
         TouchEvent { id: 7, phase, x, y }

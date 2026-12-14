@@ -236,6 +236,7 @@
         <dt>Damaged pixels</dt><dd id="stPixels">0</dd>
         <dt>Render time</dt><dd id="stMs">0.0 ms</dd>
         <dt>Power</dt><dd id="stPower">active</dd>
+        <dt>Battery</dt><dd id="stBattery">—</dd>
         <dt>Frontlight</dt><dd id="stLight">cold 0 · warm 0</dd>
       </dl>
     </div>
@@ -266,6 +267,7 @@
     pixels: document.getElementById('stPixels'),
     ms: document.getElementById('stMs'),
     power: document.getElementById('stPower'),
+    battery: document.getElementById('stBattery'),
     light: document.getElementById('stLight'),
     shot: document.getElementById('shot'),
   };
@@ -335,6 +337,9 @@
       case 'state':
         ui.power.textContent = parts[1] || 'active';
         ui.light.textContent = `cold ${parts[2] || 0} · warm ${parts[3] || 0}`;
+        if (parts[4] !== undefined) {
+          ui.battery.textContent = `${parts[4]}% ${parts[5] || ''}`.trim();
+        }
         if (document.activeElement !== ui.cold && parts[2] !== undefined) {
           ui.cold.value = parts[2];
           ui.coldOut.textContent = parts[2];

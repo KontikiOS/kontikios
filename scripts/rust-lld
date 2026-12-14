@@ -1,0 +1,13 @@
+#!/bin/sh
+# Links aarch64-musl objects with the rust-lld shipped in the Rust sysroot.
+# The desktop simulator (minifb/X11) is excluded from ARM builds; the web
+# simulator and headless CLI need no platform graphics libraries.
+set -eu
+host="$(rustc -vV | sed -n 's/^host: //p')"
+sysroot="$(rustc --print sysroot)"
+lld="$sysroot/lib/rustlib/$host/bin/rust-lld"
+if [ ! -x "$lld" ]; then
+    echo "rust-lld: rust-lld not found at $lld" >&2
+    exit 1
+fi
+exec "$lld" "$@"

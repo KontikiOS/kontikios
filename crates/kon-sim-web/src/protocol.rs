@@ -6,7 +6,7 @@
 //!
 //! Server to client:
 //! - `hello <width> <height>`
-//! - `state <active|idle|suspended> <white> <warm>`
+//! - `state <active|idle|suspended> <white> <warm> <battery> <battery-state>`
 //! - `stats <refreshes> <full> <partial> <regions> <pixels> <render-ms> <mode>`
 //! - binary patch: `u8 kind=1`, `u32 count`, rects (`i32 x, i32 y, u32 w, u32 h`),
 //!   then each region's `Gray8` rows in order.
@@ -17,7 +17,9 @@
 //! - `light <white> <warm>`
 
 use kon_host::Stats;
-use kon_sdk::{FrontlightLevel, Point, PowerState, Rect, RefreshMode, Size};
+use kon_sdk::{
+    BatteryInfo, BatteryState, FrontlightLevel, Point, PowerState, Rect, RefreshMode, Size,
+};
 
 pub const PATCH_KIND: u8 = 1;
 
@@ -56,13 +58,23 @@ pub fn hello(width: u32, height: u32) -> String {
     format!("hello {width} {height}")
 }
 
-pub fn state_line(power: PowerState, level: FrontlightLevel) -> String {
+pub fn state_line(power: PowerState, level: FrontlightLevel, battery: BatteryInfo) -> String {
     let power = match power {
         PowerState::Active => "active",
         PowerState::Idle => "idle",
         PowerState::Suspended => "suspended",
     };
-    format!("state {power} {} {}", level.white, level.warm)
+    let battery_state = match battery.state {
+        BatteryState::Discharging => "discharging",
+        BatteryState::Charging => "charging",
+        BatteryState::Full => "full",
+    };
+    format!(
+        "state {power} {} {} {} {battery_state}",
+        level.white,
+        level.warm,
+        battery.percent.min(100)
+    )
 }
 
 pub fn stats_line(stats: Stats, mode: Option<RefreshMode>) -> String {
@@ -182,8 +194,12 @@ mod tests {
             "stats 3 1 2 2 50 1.50 partial"
         );
         assert_eq!(
-            state_line(PowerState::Suspended, FrontlightLevel { white: 8, warm: 2 }),
-            "state suspended 8 2"
+            state_line(
+                PowerState::Suspended,
+                FrontlightLevel { white: 8, warm: 2 },
+                BatteryInfo::new(78, BatteryState::Discharging),
+            ),
+            "state suspended 8 2 78 discharging"
         );
         assert_eq!(hello(8, 4), "hello 8 4");
     }

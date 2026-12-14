@@ -8,4 +8,4 @@ repository.workspace = true
 
 [dependencies]
 kon-hal.workspace = true
-font8x8.workspace = true
+fontdue.workspace = true

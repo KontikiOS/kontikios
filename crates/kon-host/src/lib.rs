@@ -2,17 +2,18 @@
 //!
 //! Every display backend (desktop window, web browser, future DRM/KMS panel)
 //! feeds the same events through this type. It owns the application, the
-//! persistent framebuffer, the theme and the frontlight/power devices, applies
-//! the SDK refresh contract and reports which regions the backend must present.
-//! Backends only decode input, transport the damage and paint pixels.
+//! persistent framebuffer, the theme and the frontlight/power/battery devices,
+//! applies the SDK refresh contract and reports which regions the backend must
+//! present. Backends only decode input, transport the damage and paint pixels.
 
 #![forbid(unsafe_code)]
 
 use std::time::Instant;
 
 use kon_sdk::{
-    App, AppContext, AppEvent, Damage, Framebuffer, Frontlight, FrontlightLevel, Point, Power,
-    PowerState, RefreshMode, RefreshRequest, Size, Theme, TouchEvent, TouchPhase,
+    App, AppContext, AppEvent, Battery, BatteryInfo, BatteryState, Damage, Framebuffer, Frontlight,
+    FrontlightLevel, Point, Power, PowerState, RefreshMode, RefreshRequest, Size, Theme,
+    TouchEvent, TouchPhase,
 };
 
 /// The result of feeding one event (or forcing a redraw) through the app.
@@ -43,26 +44,28 @@ pub struct Stats {
 }
 
 /// Owns an application and drives it identically on every backend.
-pub struct Host<A, F, P> {
+pub struct Host<A, F, P, B> {
     app: A,
     screen: Size,
     theme: Theme,
     frontlight: F,
     power: P,
+    battery: B,
     framebuffer: Framebuffer,
     pointer_down: bool,
     last_point: Point,
     stats: Stats,
 }
 
-impl<A: App, F: Frontlight, P: Power> Host<A, F, P> {
-    pub fn new(app: A, screen: Size, theme: Theme, frontlight: F, power: P) -> Self {
+impl<A: App, F: Frontlight, P: Power, B: Battery> Host<A, F, P, B> {
+    pub fn new(app: A, screen: Size, theme: Theme, frontlight: F, power: P, battery: B) -> Self {
         Self {
             app,
             screen,
             theme,
             frontlight,
             power,
+            battery,
             framebuffer: Framebuffer::new(screen),
             pointer_down: false,
             last_point: Point::default(),
@@ -128,10 +131,13 @@ impl<A: App, F: Frontlight, P: Power> Host<A, F, P> {
         self.commit(RefreshRequest::Full)
     }
 
-    /// Sets the frontlight without involving the application. This is the
-    /// hardware control the simulator exposes directly.
-    pub fn set_frontlight(&mut self, level: FrontlightLevel) {
+    /// Sets the frontlight without the application initiating it, then notifies
+    /// the application with [`AppEvent::Frontlight`] so its UI can follow.
+    pub fn set_frontlight(&mut self, level: FrontlightLevel) -> Update {
         self.frontlight.set_level(level);
+        let actual = self.frontlight.level();
+        let request = self.dispatch(AppEvent::Frontlight(actual));
+        self.commit(request)
     }
 
     pub fn screen(&self) -> Size {
@@ -148,6 +154,10 @@ impl<A: App, F: Frontlight, P: Power> Host<A, F, P> {
 
     pub fn power(&self) -> &P {
         &self.power
+    }
+
+    pub fn battery(&self) -> &B {
+        &self.battery
     }
 
     pub fn stats(&self) -> Stats {
@@ -192,22 +202,24 @@ impl<A: App, F: Frontlight, P: Power> Host<A, F, P> {
     }
 
     fn dispatch(&mut self, event: AppEvent) -> RefreshRequest {
-        let mut ctx = AppContext {
-            screen: self.screen,
-            theme: &self.theme,
-            frontlight: &mut self.frontlight,
-            power: &mut self.power,
-        };
+        let mut ctx = AppContext::new(
+            self.screen,
+            &self.theme,
+            &mut self.frontlight,
+            &mut self.power,
+            &self.battery,
+        );
         self.app.on_event(&mut ctx, event)
     }
 
     fn draw_frame(&mut self) {
-        let ctx = AppContext {
-            screen: self.screen,
-            theme: &self.theme,
-            frontlight: &mut self.frontlight,
-            power: &mut self.power,
-        };
+        let ctx = AppContext::new(
+            self.screen,
+            &self.theme,
+            &mut self.frontlight,
+            &mut self.power,
+            &self.battery,
+        );
         self.app.draw(&ctx, &mut self.framebuffer);
     }
 }
@@ -253,10 +265,42 @@ impl Power for MemoryPower {
     }
 }
 
+/// Virtual battery for simulators and tests: 78% discharging by default.
+#[derive(Debug)]
+pub struct MemoryBattery {
+    info: BatteryInfo,
+}
+
+impl Default for MemoryBattery {
+    fn default() -> Self {
+        Self {
+            info: BatteryInfo::new(78, BatteryState::Discharging),
+        }
+    }
+}
+
+impl MemoryBattery {
+    pub fn new(info: BatteryInfo) -> Self {
+        Self { info }
+    }
+
+    pub fn set_info(&mut self, info: BatteryInfo) {
+        self.info = info;
+    }
+}
+
+impl Battery for MemoryBattery {
+    fn info(&self) -> BatteryInfo {
+        self.info
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kon_sdk::{AppContext, AppEvent, Button, ButtonEvent, ButtonStyle, Rect, RefreshRequest};
+    use kon_sdk::{
+        AppContext, AppEvent, Button, ButtonEvent, ButtonStyle, Rect, RefreshRequest, TextStyle,
+    };
 
     struct Clicker {
         button: Button,
@@ -287,13 +331,19 @@ mod tests {
             }
             self.button.rect = Rect::new(20, 20, 200, 80);
             self.button.draw(fb, ctx.theme);
-            fb.draw_text(20, 160, &self.clicks.to_string(), 2, ctx.theme.text);
+            fb.draw_text(
+                20,
+                160,
+                &self.clicks.to_string(),
+                TextStyle::sans(30),
+                ctx.theme.text,
+            );
             self.dirty = false;
         }
 
         fn on_event(&mut self, _ctx: &mut AppContext<'_>, event: AppEvent) -> RefreshRequest {
-            if let AppEvent::Touch(touch) = event {
-                match self.button.handle(touch) {
+            match event {
+                AppEvent::Touch(touch) => match self.button.handle(touch) {
                     ButtonEvent::Clicked => {
                         self.clicks += 1;
                         self.dirty = true;
@@ -304,23 +354,26 @@ mod tests {
                         RefreshRequest::Partial
                     }
                     ButtonEvent::Ignored => RefreshRequest::None,
+                },
+                AppEvent::Power(PowerState::Active) | AppEvent::Frontlight(_) => {
+                    self.dirty = true;
+                    RefreshRequest::Full
                 }
-            } else if event == AppEvent::Power(PowerState::Active) {
-                self.dirty = true;
-                RefreshRequest::Full
-            } else {
-                RefreshRequest::None
+                _ => RefreshRequest::None,
             }
         }
     }
 
-    fn host() -> Host<Clicker, MemoryFrontlight, MemoryPower> {
+    type TestHost = Host<Clicker, MemoryFrontlight, MemoryPower, MemoryBattery>;
+
+    fn host() -> TestHost {
         Host::new(
             Clicker::new(),
             Size::new(400, 300),
             Theme::default(),
             MemoryFrontlight::default(),
             MemoryPower::default(),
+            MemoryBattery::default(),
         )
     }
 
@@ -381,6 +434,19 @@ mod tests {
     }
 
     #[test]
+    fn external_frontlight_change_notifies_the_application() {
+        let mut host = host();
+        host.start();
+        let level = FrontlightLevel {
+            white: 200,
+            warm: 40,
+        };
+        let update = host.set_frontlight(level);
+        assert_eq!(host.frontlight().level(), level);
+        assert_eq!(update.mode, Some(RefreshMode::Full));
+    }
+
+    #[test]
     fn memory_devices_store_the_last_value() {
         let mut frontlight = MemoryFrontlight::default();
         frontlight.set_level(FrontlightLevel { white: 9, warm: 4 });
@@ -388,5 +454,9 @@ mod tests {
         let mut power = MemoryPower::default();
         power.request(PowerState::Idle);
         assert_eq!(power.state(), PowerState::Idle);
+        let mut battery = MemoryBattery::default();
+        assert_eq!(battery.info().percent, 78);
+        battery.set_info(BatteryInfo::new(41, BatteryState::Charging));
+        assert_eq!(battery.info().state, BatteryState::Charging);
     }
 }

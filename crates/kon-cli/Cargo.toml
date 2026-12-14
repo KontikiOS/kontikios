@@ -1,0 +1,18 @@
+[package]
+name = "kon-cli"
+description = "Shared simulator/headless command-line runner for KontikiOS apps"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[features]
+default = []
+desktop = ["kon-sim/desktop"]
+
+[dependencies]
+kon-sdk.workspace = true
+kon-host.workspace = true
+kon-render.workspace = true
+kon-sim.workspace = true
+kon-sim-web.workspace = true

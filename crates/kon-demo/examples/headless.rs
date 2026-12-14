@@ -6,7 +6,7 @@
 use std::path::Path;
 
 use kon_sdk::{App, AppContext, DisplayInfo, Framebuffer, Theme};
-use kon_sim::{write_pgm, SimFrontlight, SimPower};
+use kon_sim::{write_pgm, SimBattery, SimFrontlight, SimPower};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let screen = DisplayInfo::KONTIKI2.size;
@@ -15,13 +15,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut framebuffer = Framebuffer::new(screen);
     let mut frontlight = SimFrontlight::default();
     let mut power = SimPower::default();
+    let battery = SimBattery::default();
 
-    let ctx = AppContext {
-        screen,
-        theme: &theme,
-        frontlight: &mut frontlight,
-        power: &mut power,
-    };
+    let ctx = AppContext::new(screen, &theme, &mut frontlight, &mut power, &battery);
     app.draw(&ctx, &mut framebuffer);
 
     let path = Path::new("headless-frame.pgm");
