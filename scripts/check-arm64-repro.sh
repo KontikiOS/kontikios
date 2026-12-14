@@ -9,7 +9,7 @@ tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 for n in a b; do
     RUSTFLAGS="--remap-path-prefix=$src=/src" CARGO_TARGET_DIR="$tmp/$n" \
-        sh scripts/build-arm64.sh --offline -p kon-shell -p kon-settings >/dev/null
+        sh scripts/build-arm64.sh --offline -p kon-shell -p kon-settings >/dev/null 2>&1
 done
 (cd "$tmp/a/$target/debug" && sha256sum kon-shell kon-settings) > "$tmp/a.sha"
 (cd "$tmp/b/$target/debug" && sha256sum kon-shell kon-settings) > "$tmp/b.sha"
