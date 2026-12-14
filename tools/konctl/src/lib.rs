@@ -7,6 +7,7 @@ pub mod device;
 pub mod digest;
 pub mod gpt;
 pub mod image;
+pub mod install;
 pub mod preflight;
 pub mod state;
 

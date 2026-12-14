@@ -193,7 +193,7 @@ impl SlotState {
         }
         if self.try_count > 0 {
             let next = Self {
-                seq: self.seq + 1,
+                seq: self.seq.saturating_add(1),
                 active_slot: self.active_slot,
                 fallback_slot: self.fallback_slot,
                 try_count: self.try_count - 1,
@@ -202,7 +202,7 @@ impl SlotState {
             (self.active_slot, next)
         } else {
             let next = Self {
-                seq: self.seq + 1,
+                seq: self.seq.saturating_add(1),
                 active_slot: self.fallback_slot,
                 fallback_slot: self.fallback_slot,
                 try_count: 0,
@@ -214,7 +214,7 @@ impl SlotState {
 
     pub fn health_confirm(&self) -> Self {
         Self {
-            seq: self.seq + 1,
+            seq: self.seq.saturating_add(1),
             active_slot: self.active_slot,
             fallback_slot: self.active_slot,
             try_count: 0,
@@ -229,7 +229,7 @@ impl SlotState {
             ));
         }
         Ok(Self {
-            seq: self.seq + 1,
+            seq: self.seq.saturating_add(1),
             active_slot: self.fallback_slot,
             fallback_slot: self.fallback_slot,
             try_count: 0,

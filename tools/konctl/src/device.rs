@@ -21,6 +21,7 @@ pub enum KonctlError {
     BackupInvalid(String),
     ImageInvalid(String),
     PreflightFailed(String),
+    InstallInvalid(String),
     StateError(String),
     Io(String),
 }
@@ -35,6 +36,7 @@ impl fmt::Display for KonctlError {
             Self::BackupInvalid(m) => write!(f, "backup verification failed: {m}"),
             Self::ImageInvalid(m) => write!(f, "image verification failed: {m}"),
             Self::PreflightFailed(m) => write!(f, "RAM-only preflight failed: {m}"),
+            Self::InstallInvalid(m) => write!(f, "install plan/execution invalid: {m}"),
             Self::StateError(m) => write!(f, "slot state error: {m}"),
             Self::Io(m) => write!(f, "I/O error: {m}"),
         }
