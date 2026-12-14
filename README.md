@@ -38,44 +38,61 @@ KontikiOS aims to replace Android with a clean, owner-controlled native Linux en
 
 ## Native SDK & Simulator (Vertical Prototype)
 
-`sdk-bootstrap` adds a host-testable native userspace stack for KontikiOS:
+`sdk-bootstrap` carries a host-testable native userspace stack for KontikiOS:
 
-- `kon-hal` — backend-independent display, touch, frontlight and power traits
-- `kon-render` — Gray8 framebuffer, clipping, bitmap text, dirty rectangles, dithering, PNG
-- `kon-ui` — retained button and label widgets, stack/column layout, text wrapping and theme
-- `kon-sdk` — public `App` interface and event/refresh contract
-- `kon-host` — backend-neutral event loop, pointer/wake rules and refresh stats
+- `kon-hal` — backend-independent display, touch, frontlight, power and battery traits
+- `kon-render` — Gray8 framebuffer, clipping stack, TrueType text (bundled DejaVu, Cyrillic/Unicode), dirty rectangles, dithering, PNG
+- `kon-ui` — retained Button/Label/IconButton/ListView/ScrollView/Slider/Dialog/StatusBar, layout and theme
+- `kon-sdk` — public `App` interface, snapshot-based `AppContext`, event/refresh contract
+- `kon-host` — backend-neutral event loop, pointer/wake rules, virtual HAL devices and refresh stats
 - `kon-sim` — desktop simulator: mouse-as-touch, PGM screenshots, damage overlay
 - `kon-sim-web` — browser simulator: HTTP + WebSocket, damage-only pixel patches
+- `kon-cli` — shared desktop/web/headless runner for applications
+- `kon-shell` — minimalist E-Ink home screen: library, recently opened, apps list, battery, quick frontlight, system navigation and embedded reader/settings
+- `kon-settings` — settings app exercising the virtual frontlight/power/battery HAL, with reset confirmation dialog
 - `kon-demo` — event-driven reading demo
 
 ```sh
 # Desktop window (needs X11/Wayland)
-cargo run -p kon-demo                 # 936x702 view of the 1872x1404 panel
-cargo run -p kon-demo -- --scale 1    # full-resolution window
+cargo run -p kon-shell           # shell home screen
+cargo run -p kon-demo            # 936x702 view of the 1872x1404 panel
+cargo run -p kon-demo -- --scale 1
 
 # Browser simulator (works on a headless laptop)
-cargo run -p kon-demo -- --web                 # http://127.0.0.1:7800/
+cargo run -p kon-shell -- --web            # http://127.0.0.1:7800/
+cargo run -p kon-settings -- --web --port 7801
+cargo run -p kon-demo -- --web --port 7802
 cargo run -p kon-demo -- --web --bind 0.0.0.0 --port 7800 --token s3cret
 
 # One frame, no window and no server
-cargo run -p kon-demo -- --headless --out frame.png   # or .pgm
+cargo run -p kon-shell -- --headless --out home.png        # or .pgm
+cargo run -p kon-settings -- --headless --out settings.png
 
-cargo test --workspace
+# ARM64 (Debian 13) static binaries: web simulator + headless, no X11
+rustup target add aarch64-unknown-linux-musl
+./scripts/build-arm64.sh
+
+cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
 ```
 
 Desktop keys: left mouse = touch, `S` = PGM screenshot, `D` = damage overlay,
 `F` = full refresh, `P` = sleep/wake, `B` = back, `Q`/`Esc` = quit.
 
 The web UI shows the virtual panel, Power/Back, cold and warm frontlight
-sliders, zoom, damage visualization, a forced full refresh, PNG download and
-refresh statistics. It defaults to loopback; from another machine use SSH
-forwarding (`ssh -L 7800:127.0.0.1:7800 <user>@<laptop>`) or set `--token`
-before exposing a bind address.
+sliders, battery state, zoom, damage visualization, a forced full refresh, PNG
+download and refresh statistics. It defaults to loopback; from another machine
+use SSH forwarding (`ssh -L 7800:127.0.0.1:7800 <user>@<laptop>`) or set
+`--token` before exposing a bind address.
+
+Screenshots of the main shell screens live in [`docs/screenshots/`](docs/screenshots/):
+home, library, applications, reader, settings and the reset dialog.
 
 This is a host-only prototype: it does not touch the device, a kernel E-Ink
-driver or waveform hardware.
+driver or waveform hardware. It includes no EPUB/PDF parser; shell books are
+plain-text samples. Fonts are bundled DejaVu Sans/Serif under their original
+license (`crates/kon-render/fonts/LICENSE-DejaVu.txt`).
 
 See [Native SDK Architecture](docs/architecture/native-sdk.md).
 
