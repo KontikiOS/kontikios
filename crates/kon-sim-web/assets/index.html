@@ -1,0 +1,487 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>KontikiOS panel simulator</title>
+<style>
+  :root {
+    color-scheme: light;
+    --paper: #efeee9;
+    --card: #f7f6f2;
+    --ink: #17181a;
+    --muted: #6b6b66;
+    --line: #c9c8c0;
+    --panel: #ffffff;
+    --danger: #b42318;
+    --ok: #17603a;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; }
+  body {
+    margin: 0;
+    background: var(--paper);
+    color: var(--ink);
+    font: 15px/1.45 ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    padding: 16px 24px;
+    border-bottom: 1px solid var(--line);
+    background: var(--paper);
+  }
+  h1 {
+    margin: 0;
+    font-size: 13px;
+    font-weight: 650;
+    letter-spacing: .14em;
+    text-transform: uppercase;
+  }
+  h1 span {
+    margin-left: 10px;
+    font-weight: 400;
+    letter-spacing: 0;
+    text-transform: none;
+    color: var(--muted);
+  }
+  .badge {
+    flex: none;
+    padding: 4px 8px;
+    border: 1px solid var(--line);
+    color: var(--muted);
+    font: 11px/1.2 ui-monospace, SFMono-Regular, Menlo, monospace;
+    text-transform: uppercase;
+    letter-spacing: .1em;
+  }
+  .badge.live { color: var(--ok); border-color: var(--ok); }
+  main {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 320px;
+    gap: 24px;
+    align-items: start;
+    padding: 24px;
+  }
+  .stage { min-width: 0; }
+  .frame {
+    position: relative;
+    width: 100%;
+    max-width: 100%;
+    margin: 0 auto;
+    background: var(--panel);
+    box-shadow: 0 0 0 1px var(--line), 0 22px 44px rgba(23, 24, 26, .14);
+  }
+  .frame canvas {
+    display: block;
+    width: 100% !important;
+    height: auto !important;
+    image-rendering: pixelated;
+  }
+  #overlay {
+    position: absolute;
+    inset: 0;
+    touch-action: none;
+    cursor: crosshair;
+  }
+  .under {
+    display: flex;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 10px 2px 0;
+    color: var(--muted);
+    font: 12px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace;
+  }
+  .hint { margin: 6px 2px 0; color: var(--muted); font-size: 12px; }
+  aside { display: flex; flex-direction: column; gap: 14px; }
+  .group {
+    padding: 14px;
+    border: 1px solid var(--line);
+    background: var(--card);
+  }
+  .group h2 {
+    margin: 0 0 10px;
+    color: var(--muted);
+    font-size: 11px;
+    font-weight: 650;
+    letter-spacing: .14em;
+    text-transform: uppercase;
+  }
+  .row { display: flex; flex-wrap: wrap; gap: 8px; }
+  .row + .row { margin-top: 8px; }
+  button, a.button {
+    flex: 1 1 auto;
+    min-width: 72px;
+    padding: 9px 12px;
+    border: 1px solid var(--ink);
+    background: transparent;
+    color: var(--ink);
+    font: inherit;
+    font-size: 13px;
+    text-align: center;
+    text-decoration: none;
+    cursor: pointer;
+    user-select: none;
+  }
+  button:hover, a.button:hover { background: var(--ink); color: var(--paper); }
+  button.on, button[aria-pressed="true"] { background: var(--ink); color: var(--paper); }
+  button:focus-visible, a.button:focus-visible, input:focus-visible {
+    outline: 2px solid var(--danger);
+    outline-offset: 2px;
+  }
+  .slider {
+    display: grid;
+    grid-template-columns: 46px minmax(0, 1fr) 36px;
+    align-items: center;
+    gap: 8px;
+    margin-top: 10px;
+    color: var(--muted);
+    font-size: 13px;
+  }
+  .slider output {
+    color: var(--ink);
+    font: 12px/1 ui-monospace, SFMono-Regular, Menlo, monospace;
+    text-align: right;
+  }
+  input[type="range"] { width: 100%; accent-color: var(--ink); }
+  dl.stats {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 7px 12px;
+    margin: 0;
+    font-size: 13px;
+  }
+  dl.stats dt { color: var(--muted); }
+  dl.stats dd {
+    margin: 0;
+    text-align: right;
+    font: 12px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace;
+  }
+  @media (max-width: 960px) {
+    header { padding: 12px 16px; }
+    main { grid-template-columns: minmax(0, 1fr); padding: 16px; gap: 16px; }
+    aside { order: 2; }
+    .under { flex-wrap: wrap; }
+  }
+  @media (max-width: 420px) {
+    h1 span { display: none; }
+    button, a.button { min-width: 0; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <h1>KontikiOS <span>panel simulator</span></h1>
+  <div id="conn" class="badge" aria-live="polite">connecting</div>
+</header>
+
+<main>
+  <section class="stage">
+    <div class="frame" id="frame">
+      <canvas id="panel" width="1872" height="1404" aria-label="Virtual E-Ink panel"></canvas>
+      <canvas id="overlay" width="1872" height="1404" aria-hidden="true"></canvas>
+    </div>
+    <div class="under">
+      <span id="dims">1872 × 1404 · Gray8</span>
+      <span id="mode">full refresh</span>
+    </div>
+    <p class="hint">Mouse or touch drives the panel. Drag to send move events.</p>
+  </section>
+
+  <aside>
+    <div class="group">
+      <h2>Device</h2>
+      <div class="row">
+        <button id="power" type="button">Power</button>
+        <button id="back" type="button">Back</button>
+      </div>
+      <label class="slider" for="cold">
+        <span>Cold</span>
+        <input id="cold" type="range" min="0" max="255" value="0">
+        <output id="coldOut" for="cold">0</output>
+      </label>
+      <label class="slider" for="warm">
+        <span>Warm</span>
+        <input id="warm" type="range" min="0" max="255" value="0">
+        <output id="warmOut" for="warm">0</output>
+      </label>
+    </div>
+
+    <div class="group">
+      <h2>Panel</h2>
+      <div class="row">
+        <button id="refresh" type="button">Full refresh</button>
+        <button id="damage" type="button" aria-pressed="false">Damage</button>
+      </div>
+      <div class="row" id="scales">
+        <button type="button" data-scale="fit" class="on">Fit</button>
+        <button type="button" data-scale="1">100%</button>
+        <button type="button" data-scale="0.5">50%</button>
+        <button type="button" data-scale="0.33">33%</button>
+      </div>
+      <div class="row">
+        <a id="shot" class="button" download="kon-panel.png">Save PNG</a>
+      </div>
+    </div>
+
+    <div class="group">
+      <h2>Refresh stats</h2>
+      <dl class="stats">
+        <dt>Refreshes</dt><dd id="stRefresh">0</dd>
+        <dt>Full / partial</dt><dd id="stSplit">0 / 0</dd>
+        <dt>Damage regions</dt><dd id="stRects">0</dd>
+        <dt>Damaged pixels</dt><dd id="stPixels">0</dd>
+        <dt>Render time</dt><dd id="stMs">0.0 ms</dd>
+        <dt>Power</dt><dd id="stPower">active</dd>
+        <dt>Frontlight</dt><dd id="stLight">cold 0 · warm 0</dd>
+      </dl>
+    </div>
+  </aside>
+</main>
+
+<script>
+(() => {
+  'use strict';
+
+  const panel = document.getElementById('panel');
+  const overlay = document.getElementById('overlay');
+  const frame = document.getElementById('frame');
+  const ctx = panel.getContext('2d', { alpha: false });
+  const octx = overlay.getContext('2d');
+
+  const ui = {
+    conn: document.getElementById('conn'),
+    dims: document.getElementById('dims'),
+    mode: document.getElementById('mode'),
+    cold: document.getElementById('cold'),
+    warm: document.getElementById('warm'),
+    coldOut: document.getElementById('coldOut'),
+    warmOut: document.getElementById('warmOut'),
+    refresh: document.getElementById('stRefresh'),
+    split: document.getElementById('stSplit'),
+    rects: document.getElementById('stRects'),
+    pixels: document.getElementById('stPixels'),
+    ms: document.getElementById('stMs'),
+    power: document.getElementById('stPower'),
+    light: document.getElementById('stLight'),
+    shot: document.getElementById('shot'),
+  };
+
+  let width = panel.width;
+  let height = panel.height;
+  let image = null;
+  let socket = null;
+  let retry = 0;
+  let pressed = false;
+  let showDamage = false;
+  let lastRects = [];
+
+  function configure(w, h) {
+    if (w === width && h === height && image) return;
+    width = w;
+    height = h;
+    panel.width = w;
+    panel.height = h;
+    overlay.width = w;
+    overlay.height = h;
+    ctx.fillStyle = '#fff';
+    ctx.fillRect(0, 0, w, h);
+    image = ctx.createImageData(w, h);
+    new Uint32Array(image.data.buffer).fill(0xffffffff);
+    ui.dims.textContent = `${w} × ${h} · Gray8`;
+    drawDamage();
+  }
+  configure(width, height);
+
+  function send(line) {
+    if (socket && socket.readyState === WebSocket.OPEN) socket.send(line);
+  }
+
+  function setStatus(text, live) {
+    ui.conn.textContent = text;
+    ui.conn.classList.toggle('live', Boolean(live));
+  }
+
+  function connect() {
+    setStatus('connecting', false);
+    const scheme = location.protocol === 'https:' ? 'wss' : 'ws';
+    socket = new WebSocket(`${scheme}://${location.host}/ws${location.search}`);
+    socket.binaryType = 'arraybuffer';
+    socket.onopen = () => {
+      retry = 0;
+      setStatus('live', true);
+    };
+    socket.onclose = () => {
+      setStatus('offline', false);
+      retry = Math.min(retry + 1, 10);
+      window.setTimeout(connect, 500 * retry);
+    };
+    socket.onerror = () => socket.close();
+    socket.onmessage = (event) => {
+      if (typeof event.data === 'string') handleText(event.data);
+      else applyPatch(event.data);
+    };
+  }
+
+  function handleText(text) {
+    const parts = text.trim().split(/\s+/);
+    switch (parts[0]) {
+      case 'hello':
+        configure(Number(parts[1]), Number(parts[2]));
+        break;
+      case 'state':
+        ui.power.textContent = parts[1] || 'active';
+        ui.light.textContent = `cold ${parts[2] || 0} · warm ${parts[3] || 0}`;
+        if (document.activeElement !== ui.cold && parts[2] !== undefined) {
+          ui.cold.value = parts[2];
+          ui.coldOut.textContent = parts[2];
+        }
+        if (document.activeElement !== ui.warm && parts[3] !== undefined) {
+          ui.warm.value = parts[3];
+          ui.warmOut.textContent = parts[3];
+        }
+        break;
+      case 'stats': {
+        const frames = Number(parts[1]);
+        const full = Number(parts[2]);
+        const partial = Number(parts[3]);
+        ui.refresh.textContent = frames.toLocaleString();
+        ui.split.textContent = `${full.toLocaleString()} / ${partial.toLocaleString()}`;
+        ui.rects.textContent = parts[4] || '0';
+        ui.pixels.textContent = Number(parts[5] || 0).toLocaleString();
+        ui.ms.textContent = `${Number(parts[6] || 0).toFixed(2)} ms`;
+        ui.mode.textContent = parts[7] === 'full' ? 'full refresh' : `${parts[7] || 'none'} refresh`;
+        break;
+      }
+      default:
+        break;
+    }
+  }
+
+  function applyPatch(buffer) {
+    if (!image) return;
+    const view = new DataView(buffer);
+    let offset = 0;
+    if (view.getUint8(offset++) !== 1) return;
+    const count = view.getUint32(offset);
+    offset += 4;
+
+    const rects = [];
+    for (let i = 0; i < count; i += 1) {
+      const x = view.getInt32(offset); offset += 4;
+      const y = view.getInt32(offset); offset += 4;
+      const w = view.getUint32(offset); offset += 4;
+      const h = view.getUint32(offset); offset += 4;
+      rects.push({ x, y, w, h });
+    }
+
+    const bytes = new Uint8Array(buffer);
+    const pixels = new Uint32Array(image.data.buffer);
+    for (const rect of rects) {
+      for (let row = 0; row < rect.h; row += 1) {
+        const source = offset;
+        offset += rect.w;
+        const base = (rect.y + row) * width + rect.x;
+        for (let column = 0; column < rect.w; column += 1) {
+          const gray = bytes[source + column];
+          pixels[base + column] = 0xff000000 | (gray << 16) | (gray << 8) | gray;
+        }
+      }
+      ctx.putImageData(image, 0, 0, rect.x, rect.y, rect.w, rect.h);
+    }
+
+    lastRects = rects;
+    drawDamage();
+  }
+
+  function drawDamage() {
+    octx.clearRect(0, 0, width, height);
+    if (!showDamage) return;
+    octx.lineWidth = 4;
+    octx.strokeStyle = 'rgba(180, 35, 24, 0.95)';
+    for (const rect of lastRects) {
+      octx.strokeRect(rect.x + 2, rect.y + 2, Math.max(0, rect.w - 4), Math.max(0, rect.h - 4));
+    }
+  }
+
+  function panelPoint(event) {
+    const bounds = overlay.getBoundingClientRect();
+    const x = Math.round((event.clientX - bounds.left) * width / bounds.width);
+    const y = Math.round((event.clientY - bounds.top) * height / bounds.height);
+    return [
+      Math.min(width - 1, Math.max(0, x)),
+      Math.min(height - 1, Math.max(0, y)),
+    ];
+  }
+
+  function sendPointer(event, down) {
+    const [x, y] = panelPoint(event);
+    send(`pointer ${x} ${y} ${down ? 1 : 0}`);
+  }
+
+  overlay.addEventListener('pointerdown', (event) => {
+    overlay.setPointerCapture(event.pointerId);
+    pressed = true;
+    sendPointer(event, true);
+    event.preventDefault();
+  });
+  overlay.addEventListener('pointermove', (event) => {
+    if (pressed) sendPointer(event, true);
+  });
+  overlay.addEventListener('pointerup', (event) => {
+    pressed = false;
+    sendPointer(event, false);
+  });
+  overlay.addEventListener('pointercancel', (event) => {
+    pressed = false;
+    sendPointer(event, false);
+  });
+  overlay.addEventListener('contextmenu', (event) => event.preventDefault());
+
+  document.getElementById('power').addEventListener('click', () => send('power'));
+  document.getElementById('back').addEventListener('click', () => send('back'));
+  document.getElementById('refresh').addEventListener('click', () => send('full'));
+  document.getElementById('damage').addEventListener('click', (event) => {
+    showDamage = !showDamage;
+    event.currentTarget.setAttribute('aria-pressed', String(showDamage));
+    event.currentTarget.classList.toggle('on', showDamage);
+    drawDamage();
+  });
+
+  const sliders = [ui.cold, ui.warm];
+  for (const slider of sliders) {
+    slider.addEventListener('input', () => {
+      ui.coldOut.textContent = ui.cold.value;
+      ui.warmOut.textContent = ui.warm.value;
+      send(`light ${ui.cold.value} ${ui.warm.value}`);
+    });
+  }
+
+  for (const button of document.querySelectorAll('[data-scale]')) {
+    button.addEventListener('click', () => {
+      for (const other of document.querySelectorAll('[data-scale]')) {
+        other.classList.toggle('on', other === button);
+      }
+      const scale = button.dataset.scale;
+      frame.style.width = scale === 'fit' ? '100%' : `${Math.round(width * Number(scale))}px`;
+      frame.style.maxWidth = '100%';
+    });
+  }
+
+  ui.shot.href = `/screenshot.png${location.search}`;
+  ui.shot.addEventListener('click', (event) => {
+    if (!socket || socket.readyState !== WebSocket.OPEN) {
+      event.preventDefault();
+      return;
+    }
+    const token = new URLSearchParams(location.search).get('token');
+    ui.shot.href = `/screenshot.png?${token ? `token=${encodeURIComponent(token)}&` : ''}t=${Date.now()}`;
+  });
+
+  connect();
+})();
+</script>
+</body>
+</html>

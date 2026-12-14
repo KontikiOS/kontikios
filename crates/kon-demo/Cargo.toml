@@ -10,6 +10,7 @@ repository.workspace = true
 kon-sdk.workspace = true
 kon-host.workspace = true
 kon-sim.workspace = true
+kon-sim-web.workspace = true
 
 [[bin]]
 name = "kon-demo"

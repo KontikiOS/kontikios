@@ -212,6 +212,7 @@ dependencies = [
  "kon-host",
  "kon-sdk",
  "kon-sim",
+ "kon-sim-web",
 ]
 
 [[package]]
@@ -251,6 +252,15 @@ dependencies = [
  "kon-render",
  "kon-sdk",
  "minifb",
+]
+
+[[package]]
+name = "kon-sim-web"
+version = "0.1.0"
+dependencies = [
+ "kon-host",
+ "kon-render",
+ "kon-sdk",
 ]
 
 [[package]]
