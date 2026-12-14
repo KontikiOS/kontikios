@@ -1,0 +1,25 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/kon-hal",
+    "crates/kon-render",
+    "crates/kon-ui",
+    "crates/kon-sdk",
+    "crates/kon-sim",
+    "crates/kon-demo",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+repository = "https://github.com/KontikiOS/kontikios"
+
+[workspace.dependencies]
+kon-hal = { path = "crates/kon-hal" }
+kon-render = { path = "crates/kon-render" }
+kon-ui = { path = "crates/kon-ui" }
+kon-sdk = { path = "crates/kon-sdk" }
+kon-sim = { path = "crates/kon-sim" }
+font8x8 = "0.3.1"
+minifb = "0.29.1"
