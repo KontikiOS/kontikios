@@ -207,7 +207,6 @@ pub struct DemoApp {
     pages: Vec<Vec<String>>,
     page: usize,
     full_refresh: bool,
-    light_index: usize,
     sleeping: bool,
     saved_light: FrontlightLevel,
     dirty: Dirty,
@@ -226,7 +225,6 @@ impl DemoApp {
             pages: paginate(STORY),
             page: 0,
             full_refresh: false,
-            light_index: 0,
             sleeping: false,
             saved_light: FrontlightLevel::OFF,
             dirty: Dirty::everything(),
@@ -240,7 +238,7 @@ impl DemoApp {
         }
     }
 
-    fn sync_labels(&mut self) {
+    fn sync_labels(&mut self, level: FrontlightLevel) {
         self.buttons[0].enabled = self.page > 0;
         self.buttons[1].enabled = self.page + 1 < self.pages.len();
         self.buttons[2].label = if self.full_refresh {
@@ -248,15 +246,7 @@ impl DemoApp {
         } else {
             String::from("Refresh: Partial")
         };
-        self.buttons[3].label = format!("Light: {}%", LIGHT_LEVELS[self.light_index]);
-    }
-
-    fn apply_light(&self, ctx: &mut AppContext<'_>) {
-        let level = LIGHT_LEVELS[self.light_index];
-        ctx.frontlight.set_level(FrontlightLevel {
-            white: level,
-            warm: level / 3,
-        });
+        self.buttons[3].label = format!("Light: {}%", level.percent());
     }
 
     fn activate(&mut self, action: Action, ctx: &mut AppContext<'_>) -> RefreshRequest {
@@ -282,8 +272,16 @@ impl DemoApp {
                 RefreshRequest::Partial
             }
             Action::Light => {
-                self.light_index = (self.light_index + 1) % LIGHT_LEVELS.len();
-                self.apply_light(ctx);
+                let current = ctx.frontlight.level().white;
+                let next = LIGHT_LEVELS
+                    .iter()
+                    .copied()
+                    .find(|level| *level > current)
+                    .unwrap_or(LIGHT_LEVELS[0]);
+                ctx.frontlight.set_level(FrontlightLevel {
+                    white: next,
+                    warm: next / 3,
+                });
                 self.dirty.status = true;
                 self.dirty.buttons[3] = true;
                 RefreshRequest::Partial
@@ -371,7 +369,13 @@ impl DemoApp {
         fb.fill_rect(footer_rule, theme.surface);
     }
 
-    fn draw_status(&self, fb: &mut Framebuffer, layout: &Layout, theme: &Theme) {
+    fn draw_status(
+        &self,
+        fb: &mut Framebuffer,
+        layout: &Layout,
+        theme: &Theme,
+        light: FrontlightLevel,
+    ) {
         fb.fill_rect(layout.status, theme.background);
         let mode = if self.full_refresh { "FULL" } else { "PARTIAL" };
         let left = format!(
@@ -379,7 +383,7 @@ impl DemoApp {
             self.page + 1,
             self.pages.len(),
             mode,
-            LIGHT_LEVELS[self.light_index]
+            light.percent()
         );
         Label::new(left)
             .with_scale(2)
@@ -422,7 +426,7 @@ impl App for DemoApp {
             return;
         }
 
-        self.sync_labels();
+        self.sync_labels(ctx.frontlight.level());
         let layout = compute_layout(ctx.screen);
         for (button, rect) in self.buttons.iter_mut().zip(layout.buttons) {
             button.rect = rect;
@@ -438,7 +442,7 @@ impl App for DemoApp {
             self.draw_body(fb, &layout, ctx.theme);
         }
         if self.dirty.status {
-            self.draw_status(fb, &layout, ctx.theme);
+            self.draw_status(fb, &layout, ctx.theme, ctx.frontlight.level());
         }
         for (index, button) in self.buttons.iter().enumerate() {
             if self.dirty.buttons[index] {
@@ -598,6 +602,28 @@ mod tests {
         let damage = fb.take_damage().area();
         assert!(damage > 0);
         assert!(damage < 300_000, "light tap damaged {damage} pixels");
+    }
+
+    #[test]
+    fn light_button_cycles_from_the_actual_hardware_level() {
+        let theme = Theme::default();
+        let mut frontlight = TestFrontlight(FrontlightLevel {
+            white: 200,
+            warm: 60,
+        });
+        let mut power = TestPower(PowerState::Active);
+        let mut app = DemoApp::new();
+        let mut fb = Framebuffer::new(Size::new(1872, 1404));
+        {
+            let ctx = context(&theme, &mut frontlight, &mut power);
+            app.draw(&ctx, &mut fb);
+        }
+
+        click(&mut app, 3, &theme, &mut frontlight, &mut power);
+        assert_eq!(frontlight.0.white, 255);
+
+        click(&mut app, 3, &theme, &mut frontlight, &mut power);
+        assert_eq!(frontlight.0.white, 0);
     }
 
     #[test]

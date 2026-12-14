@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<link rel="icon" href="data:,">
 <title>KontikiOS panel simulator</title>
 <style>
   :root {
@@ -65,7 +66,7 @@
     align-items: start;
     padding: 24px;
   }
-  .stage { min-width: 0; }
+  .stage { min-width: 0; overflow-x: auto; padding-bottom: 4px; }
   .frame {
     position: relative;
     width: 100%;
@@ -422,7 +423,11 @@
   }
 
   overlay.addEventListener('pointerdown', (event) => {
-    overlay.setPointerCapture(event.pointerId);
+    try {
+      overlay.setPointerCapture(event.pointerId);
+    } catch {
+      // Pointer capture is an optimisation; input still works without it.
+    }
     pressed = true;
     sendPointer(event, true);
     event.preventDefault();
@@ -466,16 +471,12 @@
       }
       const scale = button.dataset.scale;
       frame.style.width = scale === 'fit' ? '100%' : `${Math.round(width * Number(scale))}px`;
-      frame.style.maxWidth = '100%';
+      frame.style.maxWidth = scale === 'fit' ? '100%' : 'none';
     });
   }
 
   ui.shot.href = `/screenshot.png${location.search}`;
-  ui.shot.addEventListener('click', (event) => {
-    if (!socket || socket.readyState !== WebSocket.OPEN) {
-      event.preventDefault();
-      return;
-    }
+  ui.shot.addEventListener('click', () => {
     const token = new URLSearchParams(location.search).get('token');
     ui.shot.href = `/screenshot.png?${token ? `token=${encodeURIComponent(token)}&` : ''}t=${Date.now()}`;
   });
