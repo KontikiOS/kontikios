@@ -112,7 +112,19 @@ When authorized in a future live release:
 
 ---
 
-## 4. Offline Prototype Scope (`tools/konctl/`)
+## 4. Implementation Status (2026, `installer/transactional-rootfs`)
+
+The transactional layer designed above is now implemented as an **offline
+prototype** in `tools/konctl/src/install.rs`, documented in
+[`INSTALLATION_ARCHITECTURE.md`](INSTALLATION_ARCHITECTURE.md) with the
+runbook in [`RECOVERY_PLAN.md`](RECOVERY_PLAN.md): install-manifest format,
+dry-run planner reusing Stages 1–6 above, fault-injectable executor over
+regular-file backends, transaction journal, and boot/confirm/rollback/
+recovery operations; plus a reproducible Debian 13 ARM64 rootfs builder
+(`tools/konctl/build-rootfs.sh`). Permanent installation remains gated —
+see `RECOVERY_PLAN.md` §6.
+
+## 5. Offline Prototype Scope (`tools/konctl/`)
 
 The offline prototype implemented in `tools/konctl/` validates Stages 1–6 and Stage 8 purely in memory / against synthetic files (`cargo test`):
 - Does **not** open `/dev/mmcblk*`, execute `adb`/`fastboot`/`edl`, or write to any block device.
