@@ -1,0 +1,10 @@
+[package]
+name = "kon-hal-linux"
+description = "Linux evdev/sysfs/DRM-KMS backend for KontikiOS hardware"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+kon-hal.workspace = true

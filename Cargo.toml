@@ -12,6 +12,7 @@ members = [
     "crates/kon-settings",
     "crates/kon-cli",
     "crates/kon-shell",
+    "crates/kon-hal-linux",
 ]
 
 [workspace.package]

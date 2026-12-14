@@ -242,6 +242,13 @@ name = "kon-hal"
 version = "0.1.0"
 
 [[package]]
+name = "kon-hal-linux"
+version = "0.1.0"
+dependencies = [
+ "kon-hal",
+]
+
+[[package]]
 name = "kon-host"
 version = "0.1.0"
 dependencies = [
