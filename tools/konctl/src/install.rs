@@ -719,9 +719,57 @@ fn io_err(ctx: &str, e: std::io::Error) -> KonctlError {
 
 /// Backend rooted at a plain directory. `free_bytes` is supplied by the
 /// caller (e.g. from `df`) — the prototype never guesses host free space.
+///
+/// Containment: the root is canonicalized at construction (a symlink root
+/// to a regular directory is the operator's explicit choice and is kept,
+/// resolved; a root resolving into `/dev` or onto an `mmcblk` name is
+/// refused). Every relative path is then checked prefix-by-prefix with
+/// `symlink_metadata`: no symlinked intermediate component, and no
+/// symlinked final component except where the operation replaces/removes
+/// the link itself (`atomic_write` destination, `rename_rel` destination,
+/// `remove_rel`). Creates/opens additionally use `O_NOFOLLOW` on Unix so
+/// the final component cannot be swapped for a symlink between the check
+/// and the open. Residual: `std` has no `openat2(RESOLVE_BENEATH)`, so a
+/// concurrent writer actively swapping a *directory* component inside
+/// the root during an install is outside this prototype's threat model;
+/// the target directory must not be writable by untrusted parties while
+/// an install runs.
+/// shortcut: intermediate-component checks are check-then-open, upgrade
+/// to openat2 RESOLVE_BENEATH if the target dir ever becomes multi-writer.
 pub struct FileBackend {
     root: PathBuf,
     free_bytes: u64,
+}
+
+#[cfg(unix)]
+fn no_follow(opts: &mut fs::OpenOptions) {
+    use std::os::unix::fs::OpenOptionsExt;
+    // O_NOFOLLOW is 0o0400000 on Linux (aarch64 and x86_64 alike).
+    opts.custom_flags(0o0400000);
+}
+
+#[cfg(not(unix))]
+fn no_follow(_opts: &mut fs::OpenOptions) {}
+
+fn create_no_follow(path: &Path) -> std::io::Result<fs::File> {
+    let mut opts = fs::OpenOptions::new();
+    opts.write(true).create(true).truncate(true);
+    no_follow(&mut opts);
+    opts.open(path)
+}
+
+fn open_read_no_follow(path: &Path) -> std::io::Result<fs::File> {
+    let mut opts = fs::OpenOptions::new();
+    opts.read(true);
+    no_follow(&mut opts);
+    opts.open(path)
+}
+
+fn is_block_device_path(path: &Path) -> bool {
+    path.starts_with("/dev")
+        || path
+            .components()
+            .any(|c| c.as_os_str().to_string_lossy().contains("mmcblk"))
 }
 
 impl FileBackend {
@@ -733,22 +781,86 @@ impl FileBackend {
                 "refusing block-device path '{s}' as install target root (regular files only)"
             )));
         }
+        // Canonicalize BEFORE creating anything if the root already
+        // exists (e.g. a symlink into /dev must not gain new entries),
+        // then again after create_dir_all for the fresh-directory case.
+        if root.exists() {
+            let canonical =
+                fs::canonicalize(&root).map_err(|e| io_err("canonicalizing target root", e))?;
+            if is_block_device_path(&canonical) {
+                return Err(install_err(format!(
+                    "refusing block-device path '{}' as install target root (regular files only)",
+                    canonical.display()
+                )));
+            }
+            if !canonical.is_dir() {
+                return Err(install_err(format!(
+                    "install target root '{}' is not a directory",
+                    canonical.display()
+                )));
+            }
+            return Ok(Self {
+                root: canonical,
+                free_bytes,
+            });
+        }
         fs::create_dir_all(&root).map_err(|e| io_err("creating target root", e))?;
-        Ok(Self { root, free_bytes })
+        let canonical =
+            fs::canonicalize(&root).map_err(|e| io_err("canonicalizing target root", e))?;
+        if is_block_device_path(&canonical) || !canonical.is_dir() {
+            return Err(install_err(format!(
+                "refusing block-device/non-directory path '{}' as install target root",
+                canonical.display()
+            )));
+        }
+        Ok(Self {
+            root: canonical,
+            free_bytes,
+        })
     }
 
     pub fn root(&self) -> &Path {
         &self.root
     }
 
-    fn join(&self, rel: &str) -> Result<PathBuf, KonctlError> {
+    /// Join `rel` below the canonical root, refusing symlinked path
+    /// components. `allow_final_symlink` is only for operations that
+    /// replace or remove the final link itself, never follow it.
+    fn join(&self, rel: &str, allow_final_symlink: bool) -> Result<PathBuf, KonctlError> {
         validate_rel_path(rel)?;
+        let parts: Vec<std::ffi::OsString> = Path::new(rel)
+            .components()
+            .map(|c| c.as_os_str().to_os_string())
+            .collect();
+        let last = parts.len().saturating_sub(1);
+        let mut cur = self.root.clone();
+        for (i, part) in parts.iter().enumerate() {
+            cur.push(part);
+            match fs::symlink_metadata(&cur) {
+                Ok(md) if md.file_type().is_symlink() => {
+                    if !(allow_final_symlink && i == last) {
+                        return Err(install_err(format!(
+                            "symlink in install path '{rel}' refused (paths must stay below the target root)"
+                        )));
+                    }
+                }
+                Ok(md) if i != last && !md.is_dir() => {
+                    return Err(install_err(format!(
+                        "non-directory component in install path '{rel}' refused"
+                    )));
+                }
+                Ok(_) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => break,
+                Err(e) => return Err(io_err("inspecting install path", e)),
+            }
+        }
         Ok(self.root.join(rel))
     }
 
-    fn fsync_dir(&self) -> Result<(), KonctlError> {
+    fn fsync_parent(&self, path: &Path) -> Result<(), KonctlError> {
+        let dir_path = path.parent().unwrap_or(&self.root);
         let dir =
-            fs::File::open(&self.root).map_err(|e| io_err("opening target dir for fsync", e))?;
+            fs::File::open(dir_path).map_err(|e| io_err("opening target dir for fsync", e))?;
         dir.sync_all().map_err(|e| io_err("fsync target dir", e))
     }
 }
@@ -764,10 +876,10 @@ impl TargetBackend for FileBackend {
         src: &Path,
         fail_after: Option<u64>,
     ) -> Result<u64, KonctlError> {
-        let dst = self.join(rel)?;
+        let dst = self.join(rel, false)?;
         let mut input = fs::File::open(src).map_err(|e| io_err("opening source image", e))?;
         let mut output =
-            fs::File::create(&dst).map_err(|e| io_err("creating image temp file", e))?;
+            create_no_follow(&dst).map_err(|e| io_err("creating image temp file", e))?;
         let mut buf = [0u8; 65536];
         let mut written: u64 = 0;
         loop {
@@ -804,43 +916,51 @@ impl TargetBackend for FileBackend {
     }
 
     fn read_rel(&self, rel: &str) -> Option<Vec<u8>> {
-        let p = self.join(rel).ok()?;
-        fs::read(p).ok()
+        let p = self.join(rel, false).ok()?;
+        let mut f = open_read_no_follow(&p).ok()?;
+        let mut data = Vec::new();
+        f.read_to_end(&mut data).ok()?;
+        Some(data)
     }
 
     fn hash_rel(&self, rel: &str) -> Result<String, KonctlError> {
-        let p = self.join(rel)?;
-        let f = fs::File::open(&p).map_err(|e| io_err("opening written image for hash", e))?;
+        let p = self.join(rel, false)?;
+        let f = open_read_no_follow(&p).map_err(|e| io_err("opening written image for hash", e))?;
         sha256_reader(f).map_err(|e| io_err("hashing written image", e))
     }
 
     fn atomic_write(&mut self, rel: &str, data: &[u8]) -> Result<(), KonctlError> {
-        let dst = self.join(rel)?;
+        // Destination symlink is safe here: rename replaces the link
+        // itself. The temp file is opened O_NOFOLLOW, so a planted
+        // symlink at the temp path is refused instead of followed.
+        let dst = self.join(rel, true)?;
         let tmp = dst.with_extension("bin.tmp");
         {
             let mut f =
-                fs::File::create(&tmp).map_err(|e| io_err("creating atomic-write temp", e))?;
+                create_no_follow(&tmp).map_err(|e| io_err("creating atomic-write temp", e))?;
             f.write_all(data)
                 .map_err(|e| io_err("writing atomic temp", e))?;
             f.sync_all().map_err(|e| io_err("fsync atomic temp", e))?;
         }
         fs::rename(&tmp, &dst).map_err(|e| io_err("renaming atomic temp", e))?;
-        self.fsync_dir()?;
+        self.fsync_parent(&dst)?;
         Ok(())
     }
 
     fn rename_rel(&mut self, from: &str, to: &str) -> Result<(), KonctlError> {
-        let a = self.join(from)?;
-        let b = self.join(to)?;
+        let a = self.join(from, false)?;
+        let b = self.join(to, true)?;
         fs::rename(&a, &b).map_err(|e| io_err("renaming image temp", e))?;
-        self.fsync_dir()?;
+        self.fsync_parent(&b)?;
         Ok(())
     }
 
     fn remove_rel(&mut self, rel: &str) -> Result<(), KonctlError> {
-        let p = self.join(rel)?;
+        // Final symlink may be removed (removes the link, not its
+        // target); intermediate symlinks are refused by join().
+        let p = self.join(rel, true)?;
         match fs::remove_file(&p) {
-            Ok(()) => Ok(()),
+            Ok(()) => self.fsync_parent(&p),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
             Err(e) => Err(io_err("removing file", e)),
         }
@@ -950,6 +1070,7 @@ impl TargetBackend for FakeBackend {
     }
 
     fn remove_rel(&mut self, rel: &str) -> Result<(), KonctlError> {
+        validate_rel_path(rel)?;
         self.files.remove(rel);
         Ok(())
     }
@@ -1802,11 +1923,74 @@ mod tests {
         let mut backend = FileBackend::new(dir.join("target"), 1 << 20).unwrap();
         assert!(backend.atomic_write("../escape", b"x").is_err());
         assert!(backend.atomic_write("/abs", b"x").is_err());
+        assert!(backend.atomic_write("./escape", b"x").is_err());
+        assert!(backend.atomic_write("", b"x").is_err());
         assert!(backend
             .write_image("../escape.img", Path::new("x"), None)
             .is_err());
         let mut fake = FakeBackend::new(1 << 20);
         assert!(fake.atomic_write("../escape", b"x").is_err());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn file_backend_refuses_symlink_escapes() {
+        use std::os::unix::fs::symlink;
+        let dir = temp_dir("symlink");
+        let root = dir.join("target");
+        let mut backend = FileBackend::new(&root, 1 << 20).unwrap();
+        let victim = dir.join("victim.txt");
+        fs::write(&victim, b"victim").unwrap();
+        let src = dir.join("src.img");
+        fs::write(&src, b"image-bytes").unwrap();
+        let outside = dir.join("outside");
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(outside.join("keep.txt"), b"keep").unwrap();
+
+        // Final-component symlink: write_image must not follow it.
+        symlink(&victim, root.join("slot_b.img.tmp.42")).unwrap();
+        assert!(backend
+            .write_image("slot_b.img.tmp.42", &src, None)
+            .is_err());
+        assert_eq!(fs::read(&victim).unwrap(), b"victim");
+
+        // Planted symlink at the atomic-write temp path is refused.
+        symlink(&victim, root.join("journal_a.bin.tmp")).unwrap();
+        assert!(backend.atomic_write("journal_a.bin", b"x").is_err());
+        assert_eq!(fs::read(&victim).unwrap(), b"victim");
+
+        // Reads/hashes must not follow a symlinked slot file.
+        symlink(&victim, root.join("escape.txt")).unwrap();
+        assert!(backend.read_rel("escape.txt").is_none());
+        assert!(backend.hash_rel("escape.txt").is_err());
+
+        // Intermediate symlink component: nothing escapes the root,
+        // including via remove (recovery cleanup).
+        symlink(&outside, root.join("linkdir")).unwrap();
+        assert!(backend.write_image("linkdir/evil.img", &src, None).is_err());
+        assert!(!outside.join("evil.img").exists());
+        assert!(backend.atomic_write("linkdir/evil", b"x").is_err());
+        assert!(backend.remove_rel("linkdir/keep.txt").is_err());
+        assert_eq!(fs::read(outside.join("keep.txt")).unwrap(), b"keep");
+
+        // Removing a final symlink itself is safe and allowed.
+        backend.remove_rel("escape.txt").unwrap();
+        assert!(root.join("escape.txt").symlink_metadata().is_err());
+        assert_eq!(fs::read(&victim).unwrap(), b"victim");
+
+        // Root symlink resolving into /dev is refused; a root symlink
+        // to a regular directory resolves and works.
+        let dev_link = dir.join("devlink");
+        symlink("/dev", &dev_link).unwrap();
+        assert!(FileBackend::new(&dev_link, 1 << 20).is_err());
+        let real = dir.join("real");
+        fs::create_dir_all(&real).unwrap();
+        let real_link = dir.join("reallink");
+        symlink(&real, &real_link).unwrap();
+        let mut via_link = FileBackend::new(&real_link, 1 << 20).unwrap();
+        via_link.atomic_write("state_a.bin", b"ok").unwrap();
+        assert_eq!(fs::read(real.join("state_a.bin")).unwrap(), b"ok");
         let _ = fs::remove_dir_all(&dir);
     }
 
