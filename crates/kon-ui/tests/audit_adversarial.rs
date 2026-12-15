@@ -16,7 +16,6 @@ use kon_ui::{Label, ListItem, ListView, Slider, Theme};
 /// constructor clamps it to >= 1 (list_view.rs:61-62), but direct assignment
 /// `item_height = 0` reaches division by zero in `draw` (list_view.rs:124).
 #[test]
-#[ignore = "RND-08: ListView item_height=0 via pub field divides by zero in draw"]
 fn list_view_zero_item_height_must_not_panic() {
     let mut fb = Framebuffer::new(Size::new(200, 200));
     let theme = Theme::default();
@@ -30,7 +29,6 @@ fn list_view_zero_item_height_must_not_panic() {
 /// normalizes them, but `min > max` via direct assignment makes
 /// `value.clamp(min, max)` panic in `set_value` (slider.rs:204).
 #[test]
-#[ignore = "RND-08: Slider min>max via pub fields panics in clamp()"]
 fn slider_inverted_range_must_not_panic() {
     let mut s = Slider::new("level", 0, 100, 50);
     s.min = 10;
@@ -48,7 +46,6 @@ fn slider_inverted_range_must_not_panic() {
 /// text paints outside the widget and enters damage, so neighbours are
 /// overdrawn and the spill region can stay stale until repainted.
 #[test]
-#[ignore = "RND-07: Label text spills outside its rect (no clip in Label::draw)"]
 fn label_text_must_stay_inside_rect() {
     let mut fb = Framebuffer::new(Size::new(300, 80));
     fb.clear(255);

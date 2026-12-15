@@ -69,13 +69,21 @@ impl ListView {
         }
     }
 
+    /// Effective row height. `item_height` is a public field, so the
+    /// constructor's `>= 1` clamp is re-applied at every use site: direct
+    /// assignment of 0 or a negative value degrades instead of dividing by
+    /// zero.
+    fn row_height(&self) -> i32 {
+        self.item_height.max(1)
+    }
+
     pub fn set_items(&mut self, items: Vec<ListItem>) {
         self.items = items;
         if self.selected.is_some_and(|index| index >= self.items.len()) {
             self.selected = None;
         }
         self.scroll
-            .set_content_height(self.items.len() as i32 * self.item_height);
+            .set_content_height((self.items.len() as i32).saturating_mul(self.row_height()));
     }
 
     pub fn set_rect(&mut self, rect: Rect) {
@@ -95,8 +103,8 @@ impl ListView {
         if index >= self.items.len() {
             return;
         }
-        let top = index as i32 * self.item_height;
-        let bottom = top + self.item_height;
+        let top = (index as i32).saturating_mul(self.row_height());
+        let bottom = top.saturating_add(self.row_height());
         let viewport = self.rect.height;
         let offset = if top < self.scroll.offset() {
             top
@@ -121,14 +129,15 @@ impl ListView {
         fb.push_clip(self.rect);
 
         let offset = self.scroll.offset();
-        let first = (offset / self.item_height).max(0) as usize;
-        let visible = (self.rect.height / self.item_height).max(1) as usize + 2;
+        let row_height = self.row_height();
+        let first = (offset / row_height).max(0) as usize;
+        let visible = (self.rect.height / row_height).max(1) as usize + 2;
         let text_right = self.rect.width - 40;
 
         for index in first..(first + visible).min(self.items.len()) {
             let item = &self.items[index];
-            let top = self.rect.y + index as i32 * self.item_height - offset;
-            let row = Rect::new(self.rect.x, top, self.rect.width, self.item_height);
+            let top = self.rect.y + (index as i32).saturating_mul(row_height) - offset;
+            let row = Rect::new(self.rect.x, top, self.rect.width, row_height);
             let selected = self.selected == Some(index);
             if selected {
                 fb.fill_rect(row, theme.surface);
@@ -194,7 +203,7 @@ impl ListView {
         if content_y < 0 {
             return ListEvent::Ignored;
         }
-        let index = (content_y / self.item_height) as usize;
+        let index = (content_y / self.row_height()) as usize;
         let Some(item) = self.items.get(index) else {
             return ListEvent::Ignored;
         };

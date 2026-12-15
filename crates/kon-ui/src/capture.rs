@@ -20,12 +20,35 @@ impl PressCapture {
         self.pressed
     }
 
+    /// Drops any captured contact without activating. Apps call this when
+    /// the device suspends mid-press: the physical contact is gone, so the
+    /// next Down must not be ignored as a duplicate capture.
+    pub(crate) fn cancel(&mut self) {
+        self.pointer = None;
+        self.pressed = false;
+    }
+
     pub(crate) fn handle(&mut self, rect: Rect, enabled: bool, event: TouchEvent) -> PressEvent {
         if !enabled {
-            return PressEvent::Ignored;
+            // Disabling mid-press cancels the capture instead of leaving
+            // ghost-pressed state behind for the next enable.
+            let was_captured = self.pointer.is_some() || self.pressed;
+            self.cancel();
+            return if was_captured {
+                PressEvent::Changed
+            } else {
+                PressEvent::Ignored
+            };
         }
         match event.phase {
             TouchPhase::Down => {
+                if self.pointer == Some(event.id) {
+                    // Stale capture from a contact that ended without an Up
+                    // reaching this widget (suspend/disconnect): restart the
+                    // capture instead of ignoring presses forever.
+                    self.pressed = rect.contains(Point::new(event.x, event.y));
+                    return PressEvent::Changed;
+                }
                 if self.pointer.is_some() || !rect.contains(Point::new(event.x, event.y)) {
                     return PressEvent::Ignored;
                 }

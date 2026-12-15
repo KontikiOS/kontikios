@@ -54,6 +54,11 @@ impl Button {
         self.capture.is_pressed()
     }
 
+    /// Cancels any captured press without activating (e.g. on suspend).
+    pub fn cancel(&mut self) {
+        self.capture.cancel();
+    }
+
     /// Handles one contact. A press captures the pointer id, so a finger that
     /// slides off the button cancels the activation.
     pub fn handle(&mut self, event: TouchEvent) -> ButtonEvent {

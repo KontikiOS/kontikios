@@ -61,6 +61,10 @@ impl Label {
             Align::Right => self.rect.right() - size.width as i32,
         };
         let y = self.rect.y + (self.rect.height - size.height as i32) / 2;
+        // Text must stay inside the label rect (Button clips the same way);
+        // unclipped spills would paint over neighbours in the persistent
+        // framebuffer and enter their damage.
+        fb.push_clip(self.rect);
         fb.draw_text(
             x,
             y,
@@ -68,6 +72,7 @@ impl Label {
             self.style,
             self.color.unwrap_or(theme.text),
         );
+        fb.pop_clip();
     }
 }
 

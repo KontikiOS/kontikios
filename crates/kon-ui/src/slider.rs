@@ -52,11 +52,20 @@ impl Slider {
         self
     }
 
+    /// Ordered `(lo, hi)` range. `min`/`max` are public fields, so direct
+    /// assignment of an inverted range is normalized here instead of
+    /// panicking in `clamp`.
+    fn range(&self) -> (i32, i32) {
+        (self.min.min(self.max), self.min.max(self.max))
+    }
+
     pub fn fraction(&self) -> f32 {
-        if self.max == self.min {
+        let (lo, hi) = self.range();
+        if hi == lo {
             return 0.0;
         }
-        (self.value - self.min) as f32 / (self.max - self.min) as f32
+        let span = hi as i64 - lo as i64;
+        ((self.value as i64 - lo as i64) as f32 / span as f32).clamp(0.0, 1.0)
     }
 
     pub fn set_value(&mut self, value: i32) -> bool {
@@ -69,12 +78,27 @@ impl Slider {
         }
     }
 
+    /// Cancels any captured drag without applying it (e.g. on suspend).
+    pub fn cancel(&mut self) {
+        self.pointer = None;
+    }
+
     pub fn handle(&mut self, event: TouchEvent) -> SliderEvent {
         if !self.enabled {
-            return SliderEvent::Ignored;
+            // Disabling mid-drag cancels the capture (see PressCapture).
+            let was_captured = self.pointer.take().is_some();
+            return if was_captured {
+                SliderEvent::Changed
+            } else {
+                SliderEvent::Ignored
+            };
         }
         match event.phase {
             TouchPhase::Down => {
+                if self.pointer == Some(event.id) {
+                    // Stale capture restart (see PressCapture).
+                    return self.update_from_x(event.x);
+                }
                 if self.pointer.is_some() || !self.rect.contains(Point::new(event.x, event.y)) {
                     return SliderEvent::Ignored;
                 }
@@ -191,7 +215,9 @@ impl Slider {
         let track = self.track_rect();
         let span = (track.width - 1).max(1);
         let fraction = ((x - track.x) as f32 / span as f32).clamp(0.0, 1.0);
-        let raw = self.min + (fraction * (self.max - self.min) as f32).round() as i32;
+        let (lo, hi) = self.range();
+        let span = (hi as i64 - lo as i64) as f32;
+        let raw = (lo as i64 + (fraction * span).round() as i64).clamp(i32::MIN as i64, i32::MAX as i64) as i32;
         if self.set_value(raw) {
             SliderEvent::Changed
         } else {
@@ -200,13 +226,14 @@ impl Slider {
     }
 
     fn clamp(&self, value: i32) -> i32 {
+        let (lo, hi) = self.range();
         let step = self.step.max(1);
-        let value = value.clamp(self.min, self.max);
+        let value = value.clamp(lo, hi);
         if step <= 1 {
             return value;
         }
-        let snapped = self.min + ((value - self.min + step / 2) / step) * step;
-        snapped.clamp(self.min, self.max)
+        ((value as i64 - lo as i64 + (step / 2) as i64) / step as i64 * step as i64 + lo as i64)
+            .clamp(lo as i64, hi as i64) as i32
     }
 }
 

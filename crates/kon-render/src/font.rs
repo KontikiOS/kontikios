@@ -57,8 +57,12 @@ impl TextStyle {
         Self::new(FontFamily::Serif, FontWeight::Bold, size)
     }
 
+    /// Raster size in pixels, clamped to `[1, MAX_PX]`. The upper bound
+    /// keeps a hostile or buggy `TextStyle { size: u16::MAX }` from
+    /// attempting multi-gigabyte glyph allocations; 512 px is far above any
+    /// panel text size (panel height is 1404).
     pub(crate) fn px(self) -> f32 {
-        self.size.max(1) as f32
+        self.size.clamp(1, MAX_TEXT_PX) as f32
     }
 }
 
@@ -142,6 +146,15 @@ struct GlyphKey {
     ch: char,
 }
 
+/// Hard upper bound for clamped text size (see `TextStyle::px`).
+pub(crate) const MAX_TEXT_PX: u16 = 512;
+
+/// Maximum cached glyphs per thread. The cache is insert-only by design
+/// (rasterization is the expensive part), but a long-lived reader rendering
+/// many sizes/scripts must not grow it without bound: past the cap the whole
+/// cache is dropped and rebuilt (simple, predictable eviction at this scale).
+const MAX_CACHED_GLYPHS: usize = 8192;
+
 thread_local! {
     static GLYPH_CACHE: RefCell<HashMap<GlyphKey, Rc<Glyph>>> =
         RefCell::new(HashMap::new());
@@ -155,7 +168,11 @@ pub(crate) fn glyph(style: TextStyle, ch: char) -> Rc<Glyph> {
     let (metrics, coverage) = fonts().get(style).rasterize(ch, style.px());
     let glyph = Rc::new(Glyph { metrics, coverage });
     GLYPH_CACHE.with(|cache| {
-        cache.borrow_mut().insert(key, glyph.clone());
+        let mut cache = cache.borrow_mut();
+        if cache.len() >= MAX_CACHED_GLYPHS {
+            cache.clear();
+        }
+        cache.insert(key, glyph.clone());
     });
     glyph
 }

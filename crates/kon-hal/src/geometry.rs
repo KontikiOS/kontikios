@@ -54,7 +54,18 @@ impl Rect {
     }
 
     pub const fn from_size(size: Size) -> Self {
-        Self::new(0, 0, size.width as i32, size.height as i32)
+        // Saturate instead of wrapping for u32 sizes beyond i32 range.
+        let w = if size.width > i32::MAX as u32 {
+            i32::MAX
+        } else {
+            size.width as i32
+        };
+        let h = if size.height > i32::MAX as u32 {
+            i32::MAX
+        } else {
+            size.height as i32
+        };
+        Self::new(0, 0, w, h)
     }
 
     pub const fn right(self) -> i32 {
@@ -107,16 +118,17 @@ impl Rect {
         let y = self.y.min(other.y);
         let right = self.right().max(other.right());
         let bottom = self.bottom().max(other.bottom());
-        Rect::new(x, y, right - x, bottom - y)
+        Rect::new(x, y, right.saturating_sub(x), bottom.saturating_sub(y))
     }
 
     /// Shrinks the rectangle on every side, never going below zero.
+    /// Arithmetic saturates at i32 extremes instead of overflowing.
     pub fn inset(self, amount: i32) -> Rect {
         Rect::new(
-            self.x + amount,
-            self.y + amount,
-            (self.width - 2 * amount).max(0),
-            (self.height - 2 * amount).max(0),
+            self.x.saturating_add(amount),
+            self.y.saturating_add(amount),
+            self.width.saturating_sub(amount.saturating_mul(2)).max(0),
+            self.height.saturating_sub(amount.saturating_mul(2)).max(0),
         )
     }
 }
