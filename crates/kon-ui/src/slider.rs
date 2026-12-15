@@ -217,7 +217,8 @@ impl Slider {
         let fraction = ((x - track.x) as f32 / span as f32).clamp(0.0, 1.0);
         let (lo, hi) = self.range();
         let span = (hi as i64 - lo as i64) as f32;
-        let raw = (lo as i64 + (fraction * span).round() as i64).clamp(i32::MIN as i64, i32::MAX as i64) as i32;
+        let raw = (lo as i64 + (fraction * span).round() as i64)
+            .clamp(i32::MIN as i64, i32::MAX as i64) as i32;
         if self.set_value(raw) {
             SliderEvent::Changed
         } else {

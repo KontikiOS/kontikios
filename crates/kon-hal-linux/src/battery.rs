@@ -118,9 +118,24 @@ impl SysfsBattery {
         match read_battery_dir(dir) {
             Ok(mut reading) => {
                 reading.stale = false;
-                *self.last.borrow_mut() = Some(reading.clone());
-                *self.last_error.borrow_mut() = None;
-                reading
+                // Percent regressing to unknown while we hold a good value
+                // means the capacity read failed (EIO/unparseable), even if
+                // other attributes still read fine. Serve the last-good
+                // reading as stale instead of overwriting the cache with an
+                // all-unknown "fresh" one.
+                let cached = self.last.borrow().clone();
+                if reading.percent.is_none() && cached.as_ref().is_some_and(|l| l.percent.is_some())
+                {
+                    *self.last_error.borrow_mut() =
+                        Some(format!("read {}: capacity unreadable", dir.display()));
+                    let mut stale = cached.unwrap();
+                    stale.stale = true;
+                    stale
+                } else {
+                    *self.last.borrow_mut() = Some(reading.clone());
+                    *self.last_error.borrow_mut() = None;
+                    reading
+                }
             }
             Err(e) => {
                 *self.last_error.borrow_mut() = Some(format!("read {}: {e}", dir.display()));
@@ -150,23 +165,25 @@ fn parse<T: std::str::FromStr>(dir: &Path, file: &str) -> Option<T> {
 }
 
 fn read_battery_dir(dir: &Path) -> std::io::Result<BatteryReading> {
-    // At least one known-present indicator must be readable, otherwise the
-    // device directory vanished mid-flight and this read is a failure.
-    if !dir.join("capacity").exists()
-        && !dir.join("status").exists()
-        && !dir.join("voltage_now").exists()
-    {
+    // At least one indicator must be *successfully read* (not merely
+    // present): an existing-but-unreadable attribute (EIO/EACCES) must
+    // count as a failed read so the caller serves the last-good cache as
+    // stale instead of overwriting it with an all-unknown "fresh" reading.
+    let percent = parse::<i32>(dir, "capacity").map(|v| v.clamp(0, 100) as u8);
+    let status_text = read_trim(&dir.join("status"));
+    let voltage_mv = parse::<i64>(dir, "voltage_now").map(|uv| uv / 1000);
+    if percent.is_none() && status_text.is_none() && voltage_mv.is_none() {
         return Err(std::io::Error::new(
             std::io::ErrorKind::NotFound,
             "no battery attributes readable",
         ));
     }
     Ok(BatteryReading {
-        percent: parse::<i32>(dir, "capacity").map(|v| v.clamp(0, 100) as u8),
-        status: read_trim(&dir.join("status"))
+        percent,
+        status: status_text
             .map(|s| ChargeStatus::from_sysfs(&s))
             .unwrap_or_default(),
-        voltage_mv: parse::<i64>(dir, "voltage_now").map(|uv| uv / 1000),
+        voltage_mv,
         current_microamp: parse::<i64>(dir, "current_now"),
         temperature_deci_c: parse::<i32>(dir, "temp"),
         stale: false,

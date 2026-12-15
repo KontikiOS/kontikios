@@ -13,10 +13,12 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use kon_hal::{Battery, Display, RefreshMode, Size, Surface};
 use kon_hal_linux::display::{DrmCapabilities, DrmDisplay, DrmState, MockDrmBackend};
+use kon_hal_linux::error::LinuxHalError;
 use kon_hal_linux::input::{
     LinuxInputEvent, RawEvent, TouchConfig, TouchDecoder, ABS_MT_POSITION_X, ABS_MT_POSITION_Y,
     ABS_MT_SLOT, ABS_MT_TRACKING_ID, EV_ABS, EV_SYN, SYN_REPORT,
 };
+use kon_hal_linux::InputHub;
 use kon_hal_linux::SysfsBattery;
 
 fn abs(code: u16, value: i32) -> RawEvent {
@@ -32,7 +34,6 @@ fn syn() -> RawEvent {
 /// unknown one. A slot-count mismatch must drop the unknown contact's
 /// updates, not redirect them.
 #[test]
-#[ignore = "HAL-01: out-of-range ABS_MT_SLOT redirects positions onto the previous contact"]
 fn out_of_range_slot_must_not_corrupt_previous_contact() {
     let cfg = TouchConfig {
         max_slots: 2,
@@ -81,7 +82,6 @@ fn out_of_range_slot_must_not_corrupt_previous_contact() {
 /// (battery.rs:119-123), destroying the stale fallback; `info()` then
 /// reports `0% Discharging` for a battery last seen at 55%.
 #[test]
-#[ignore = "HAL-04: unreadable-but-existing capacity overwrites last-good battery cache"]
 #[cfg(unix)]
 fn unreadable_capacity_must_serve_stale_last_good() {
     use std::os::unix::fs::PermissionsExt;
@@ -126,6 +126,64 @@ fn unreadable_capacity_must_serve_stale_last_good() {
         "reading served from cache must be marked stale"
     );
     assert_eq!(info.percent, 55, "info() must not collapse unknown to 0%");
+}
+
+/// HAL-03 (fixed): a thread blocked in `next_event` is released promptly by
+/// `HubWaker::wake()` with `Err(Woken)` — the clean shutdown path.
+#[test]
+#[cfg(target_os = "linux")]
+fn hub_wake_unblocks_next_event() {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let base = std::env::temp_dir().join(format!("kon-hal-linux-audit-wake-{nanos}"));
+    let sys = base.join("sys");
+    let dev = base.join("dev");
+    fs::create_dir_all(&sys).unwrap();
+    fs::create_dir_all(&dev).unwrap();
+
+    let mut hub = InputHub::with_roots(TouchConfig::default(), dev, sys).unwrap();
+    let waker = hub.waker();
+    let handle = std::thread::spawn(move || hub.next_event());
+    std::thread::sleep(std::time::Duration::from_millis(150));
+    waker.wake();
+    let joined = handle.join().unwrap();
+    let _ = fs::remove_dir_all(&base);
+    assert!(
+        matches!(joined, Err(LinuxHalError::Woken)),
+        "wake must release next_event with Woken, got {joined:?}"
+    );
+}
+
+/// HAL-02 (fixed): a discovered touch device whose evdev node cannot be
+/// opened yields `OpenFailed` instead of silent infinite blocking.
+#[test]
+#[cfg(target_os = "linux")]
+fn hub_reports_unopenable_device() {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let base = std::env::temp_dir().join(format!("kon-hal-linux-audit-open-{nanos}"));
+    let sys = base.join("sys");
+    let dev = base.join("dev");
+    let caps = sys.join("event0/device/capabilities");
+    fs::create_dir_all(&caps).unwrap();
+    fs::create_dir_all(&dev).unwrap();
+    fs::write(sys.join("event0/device/name"), "FT5436 touch\n").unwrap();
+    fs::write(caps.join("key"), "400 0 0 0 0 0").unwrap();
+    fs::write(caps.join("abs"), "0 260800000000000").unwrap();
+    fs::write(caps.join("sw"), "0").unwrap();
+    // dev/event0 intentionally absent: File::open will fail.
+
+    let mut hub = InputHub::with_roots(TouchConfig::default(), dev.clone(), sys).unwrap();
+    let first = hub.next_event();
+    let _ = fs::remove_dir_all(&base);
+    assert!(
+        matches!(first, Ok(LinuxInputEvent::OpenFailed(ref p, _)) if *p == dev.join("event0")),
+        "expected OpenFailed for the missing node, got {first:?}"
+    );
 }
 
 fn mock_caps() -> DrmCapabilities {

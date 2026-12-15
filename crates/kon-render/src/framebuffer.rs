@@ -144,10 +144,7 @@ impl Framebuffer {
         }
         let t = thickness.max(1);
         self.fill_rect(Rect::new(rect.x, rect.y, rect.width, t), shade);
-        self.fill_rect(
-            Rect::new(rect.x, rect.bottom() - t, rect.width, t),
-            shade,
-        );
+        self.fill_rect(Rect::new(rect.x, rect.bottom() - t, rect.width, t), shade);
         self.fill_rect(Rect::new(rect.x, rect.y, t, rect.height), shade);
         self.fill_rect(Rect::new(rect.right() - t, rect.y, t, rect.height), shade);
     }
@@ -231,8 +228,12 @@ impl Framebuffer {
                 continue;
             }
             let dx = (remaining as f64).sqrt() as i64;
-            let x_lo = (cx - dx).max(clipped.x as i64).clamp(i32::MIN as i64, i32::MAX as i64) as i32;
-            let x_hi = (cx + dx).min(clipped.right() as i64 - 1).clamp(i32::MIN as i64, i32::MAX as i64) as i32;
+            let x_lo = (cx - dx)
+                .max(clipped.x as i64)
+                .clamp(i32::MIN as i64, i32::MAX as i64) as i32;
+            let x_hi = (cx + dx)
+                .min(clipped.right() as i64 - 1)
+                .clamp(i32::MIN as i64, i32::MAX as i64) as i32;
             for x in x_lo..=x_hi {
                 self.put_pixel(x, y, shade);
             }

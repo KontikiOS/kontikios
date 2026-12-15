@@ -164,6 +164,10 @@ pub enum LinuxInputEvent {
     SynDropped,
     Disconnected(PathBuf),
     Reconnected(PathBuf),
+    /// A discovered, relevant device could not be opened (permissions,
+    /// vanished node, ...). Emitted once per failing path per rescan
+    /// series instead of silently never producing touches from it.
+    OpenFailed(PathBuf, String),
 }
 
 #[derive(Debug, Default)]
@@ -182,6 +186,10 @@ pub struct TouchDecoder {
     config: TouchConfig,
     slots: Vec<Slot>,
     current: usize,
+    /// False after an out-of-range `ABS_MT_SLOT`: following position and
+    /// tracking updates belong to an unknown contact and must be dropped,
+    /// not applied to the previously selected slot.
+    current_valid: bool,
     pending_keys: Vec<LinuxInputEvent>,
     btn_touch: Option<bool>,
 }
@@ -193,6 +201,7 @@ impl TouchDecoder {
             config,
             slots: (0..max).map(|_| Slot::default()).collect(),
             current: 0,
+            current_valid: true,
             pending_keys: Vec::new(),
             btn_touch: None,
         }
@@ -247,9 +256,14 @@ impl TouchDecoder {
             ABS_MT_SLOT => {
                 if ev.value >= 0 && (ev.value as usize) < self.slots.len() {
                     self.current = ev.value as usize;
+                    self.current_valid = true;
+                } else {
+                    // Unknown slot (driver/config mismatch): drop its
+                    // updates instead of corrupting the previous contact.
+                    self.current_valid = false;
                 }
             }
-            ABS_MT_TRACKING_ID => {
+            ABS_MT_TRACKING_ID if self.current_valid => {
                 let slot = &mut self.slots[self.current];
                 if ev.value >= 0 && slot.tracking != Some(ev.value) {
                     // New contact: stale coordinates from a previous one
@@ -260,12 +274,12 @@ impl TouchDecoder {
                 slot.tracking = Some(ev.value);
                 slot.dirty = true;
             }
-            ABS_MT_POSITION_X => {
+            ABS_MT_POSITION_X if self.current_valid => {
                 let slot = &mut self.slots[self.current];
                 slot.x = Some(ev.value);
                 slot.dirty = true;
             }
-            ABS_MT_POSITION_Y => {
+            ABS_MT_POSITION_Y if self.current_valid => {
                 let slot = &mut self.slots[self.current];
                 slot.y = Some(ev.value);
                 slot.dirty = true;
@@ -337,6 +351,24 @@ impl TouchDecoder {
                 let point = map_point(&self.config, slot.x.unwrap(), slot.y.unwrap());
                 let id = slot.tracking.unwrap() as u32;
                 if !slot.down {
+                    out.push(LinuxInputEvent::Touch(TouchEvent {
+                        id,
+                        phase: TouchPhase::Down,
+                        x: point.x,
+                        y: point.y,
+                    }));
+                } else if slot.id != id {
+                    // Tracking ID changed under a down slot within the same
+                    // frame (old contact lifted, new one started): report
+                    // Up(old) + Down(new), never a Move under an id that was
+                    // never sent as Down.
+                    let old = slot.point.unwrap_or_default();
+                    out.push(LinuxInputEvent::Touch(TouchEvent {
+                        id: slot.id,
+                        phase: TouchPhase::Up,
+                        x: old.x,
+                        y: old.y,
+                    }));
                     out.push(LinuxInputEvent::Touch(TouchEvent {
                         id,
                         phase: TouchPhase::Down,
@@ -457,9 +489,13 @@ pub fn discover_devices(sys_root: &Path, dev_root: &Path) -> Result<Vec<InputDev
         let key_caps = caps("key");
         let abs_caps = caps("abs");
         let sw_caps = caps("sw");
+        // MT protocol B needs SLOT + TRACKING_ID in addition to positions;
+        // a protocol-A device must not classify as touch for this decoder.
         let is_touch = capability_contains(&key_caps, BTN_TOUCH)
             && capability_contains(&abs_caps, ABS_MT_POSITION_X)
-            && capability_contains(&abs_caps, ABS_MT_POSITION_Y);
+            && capability_contains(&abs_caps, ABS_MT_POSITION_Y)
+            && capability_contains(&abs_caps, ABS_MT_SLOT)
+            && capability_contains(&abs_caps, ABS_MT_TRACKING_ID);
         out.push(InputDeviceInfo {
             event_path: dev_root.join(&dev_name),
             name,
@@ -477,10 +513,13 @@ pub fn discover_devices(sys_root: &Path, dev_root: &Path) -> Result<Vec<InputDev
 #[cfg(target_os = "linux")]
 mod hub {
     use super::*;
+    use std::collections::HashSet;
     use std::ffi::CString;
-    use std::io::Read;
+    use std::io::{Read, Write};
     use std::os::fd::{AsRawFd, FromRawFd};
     use std::os::unix::ffi::OsStrExt;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
 
     #[repr(C)]
     struct PollFd {
@@ -493,7 +532,10 @@ mod hub {
         fn poll(fds: *mut PollFd, nfds: u64, timeout: i32) -> i32;
         fn inotify_init1(flags: i32) -> i32;
         fn inotify_add_watch(fd: i32, pathname: *const std::ffi::c_char, mask: u32) -> i32;
+        fn pipe2(fds: *mut i32, flags: i32) -> i32;
     }
+
+    const EINTR: i32 = 4;
 
     const POLLIN: i16 = 0x1;
     const POLLERR: i16 = 0x8;
@@ -513,6 +555,18 @@ mod hub {
         leftover: Vec<u8>,
     }
 
+    fn drain_fd(file: &Option<std::fs::File>) {
+        if let Some(mut f) = file.as_ref() {
+            let mut buf = [0u8; 64];
+            loop {
+                match f.read(&mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => continue,
+                }
+            }
+        }
+    }
+
     /// Blocking event source: `poll` sleeps in the kernel (no busy loop)
     /// over evdev fds plus an inotify watch on `/dev/input` for hotplug.
     pub struct InputHub {
@@ -522,6 +576,30 @@ mod hub {
         dev_root: PathBuf,
         sys_root: PathBuf,
         inotify: Option<std::fs::File>,
+        wake_read: Option<std::fs::File>,
+        wake_write: Option<std::fs::File>,
+        wake_flag: Arc<AtomicBool>,
+        open_failed: HashSet<PathBuf>,
+    }
+
+    /// Cloneable handle that unblocks a thread parked in
+    /// [`InputHub::next_event`]. `wake()` makes that call return
+    /// `Err(LinuxHalError::Woken)` promptly — the clean shutdown path for
+    /// the blocking hub (there is no other way to interrupt `poll(-1)`).
+    /// Obtain one per consumer via [`InputHub::waker`] (the write end is
+    /// `try_clone`d; `File` itself is not `Clone`).
+    pub struct HubWaker {
+        write: Option<std::fs::File>,
+        flag: Arc<AtomicBool>,
+    }
+
+    impl HubWaker {
+        pub fn wake(&self) {
+            self.flag.store(true, Ordering::SeqCst);
+            if let Some(mut w) = self.write.as_ref() {
+                let _ = w.write_all(&[1u8]);
+            }
+        }
     }
 
     impl InputHub {
@@ -545,7 +623,18 @@ mod hub {
                 dev_root,
                 sys_root,
                 inotify: None,
+                wake_read: None,
+                wake_write: None,
+                wake_flag: Arc::new(AtomicBool::new(false)),
+                open_failed: HashSet::new(),
             };
+            // Self-pipe for HubWaker::wake (best-effort, like inotify).
+            let mut pipe_fds = [0i32; 2];
+            let rc = unsafe { pipe2(pipe_fds.as_mut_ptr(), IN_NONBLOCK | IN_CLOEXEC) };
+            if rc == 0 {
+                hub.wake_read = Some(unsafe { std::fs::File::from_raw_fd(pipe_fds[0]) });
+                hub.wake_write = Some(unsafe { std::fs::File::from_raw_fd(pipe_fds[1]) });
+            }
             hub.rescan();
             // inotify is best-effort: without it hotplug-back-in only works
             // via an explicit rescan on disconnect.
@@ -563,12 +652,23 @@ mod hub {
             Ok(hub)
         }
 
+        /// Handle for unblocking [`Self::next_event`] from another thread.
+        pub fn waker(&self) -> HubWaker {
+            HubWaker {
+                write: self.wake_write.as_ref().and_then(|f| f.try_clone().ok()),
+                flag: Arc::clone(&self.wake_flag),
+            }
+        }
+
         pub fn next_event(&mut self) -> Result<LinuxInputEvent> {
             loop {
                 if let Some(ev) = self.queue.pop_front() {
                     return Ok(ev);
                 }
-                if self.devices.is_empty() && self.inotify.is_none() {
+                if self.wake_flag.swap(false, Ordering::SeqCst) {
+                    return Err(LinuxHalError::Woken);
+                }
+                if self.devices.is_empty() && self.inotify.is_none() && self.wake_read.is_none() {
                     return Err(LinuxHalError::NotFound(
                         "no input devices or inotify watch".into(),
                     ));
@@ -582,6 +682,15 @@ mod hub {
                         revents: 0,
                     })
                     .collect();
+                let device_count = fds.len();
+                let wake_pos = self.wake_read.as_ref().map(|_| fds.len());
+                if let Some(f) = &self.wake_read {
+                    fds.push(PollFd {
+                        fd: f.as_raw_fd(),
+                        events: POLLIN,
+                        revents: 0,
+                    });
+                }
                 let inotify_pos = self.inotify.as_ref().map(|_| fds.len());
                 if let Some(f) = &self.inotify {
                     fds.push(PollFd {
@@ -592,11 +701,23 @@ mod hub {
                 }
                 let n = unsafe { poll(fds.as_mut_ptr(), fds.len() as u64, -1) };
                 if n < 0 {
-                    return Err(LinuxHalError::Io(std::io::Error::last_os_error()));
+                    let err = std::io::Error::last_os_error();
+                    if err.raw_os_error() == Some(EINTR) {
+                        continue; // benign interruption: just re-poll
+                    }
+                    return Err(LinuxHalError::Io(err));
+                }
+                if let Some(pos) = wake_pos {
+                    if fds[pos].revents & POLLIN != 0 {
+                        drain_fd(&self.wake_read);
+                        if self.wake_flag.swap(false, Ordering::SeqCst) {
+                            return Err(LinuxHalError::Woken);
+                        }
+                        continue;
+                    }
                 }
                 // Snapshot ready indices first and process in reverse:
                 // read_device may remove a device, shifting later ones.
-                let device_count = self.devices.len();
                 let ready: Vec<(usize, i16)> = fds[..device_count]
                     .iter()
                     .enumerate()
@@ -661,15 +782,29 @@ mod hub {
                 if open.contains(&info.event_path) {
                     continue;
                 }
-                if let Ok(file) = std::fs::File::open(&info.event_path) {
-                    self.devices.push(HubDevice {
-                        path: info.event_path.clone(),
-                        file,
-                        decoder: TouchDecoder::new(self.config),
-                        leftover: Vec::new(),
-                    });
-                    self.queue
-                        .push_back(LinuxInputEvent::Reconnected(info.event_path.clone()));
+                match std::fs::File::open(&info.event_path) {
+                    Ok(file) => {
+                        self.open_failed.remove(&info.event_path);
+                        self.devices.push(HubDevice {
+                            path: info.event_path.clone(),
+                            file,
+                            decoder: TouchDecoder::new(self.config),
+                            leftover: Vec::new(),
+                        });
+                        self.queue
+                            .push_back(LinuxInputEvent::Reconnected(info.event_path.clone()));
+                    }
+                    Err(e) => {
+                        // Surface permission/vanished-node failures once per
+                        // path instead of silently blocking forever in poll
+                        // with no device behind a healthy inotify watch.
+                        if self.open_failed.insert(info.event_path.clone()) {
+                            self.queue.push_back(LinuxInputEvent::OpenFailed(
+                                info.event_path.clone(),
+                                e.to_string(),
+                            ));
+                        }
+                    }
                 }
             }
             // Vanished devices that poll has not reported yet.
@@ -689,7 +824,17 @@ mod hub {
 }
 
 #[cfg(target_os = "linux")]
-pub use hub::InputHub;
+pub use hub::{HubWaker, InputHub};
+
+#[cfg(not(target_os = "linux"))]
+pub struct HubWaker {
+    _private: (),
+}
+
+#[cfg(not(target_os = "linux"))]
+impl HubWaker {
+    pub fn wake(&self) {}
+}
 
 #[cfg(not(target_os = "linux"))]
 pub struct InputHub {
@@ -975,10 +1120,10 @@ mod tests {
         let sys = root.join("sys");
         let dev = root.join("dev");
         std::fs::create_dir_all(&dev).unwrap();
-        // Touchscreen-like: BTN_TOUCH(330) + MT X(53)/Y(54).
+        // Touchscreen-like: BTN_TOUCH(330) + MT SLOT(47)/X(53)/Y(54)/TRACKING(57).
         // word for bits 320..383 needs bit 330 -> token idx from right 5.
         let key_touch = "400 0 0 0 0 0"; // bit 330 = word5(320) bit10=0x400, words are high-first
-        let abs_touch = "0 60000000000000"; // bits 53,54 in the low (rightmost) word
+        let abs_touch = "0 260800000000000"; // bits 47,53,54,57 in the low (rightmost) word
         write(&sys.join("event0/device/name"), "FT5436 touch\n");
         write(&sys.join("event0/device/capabilities/key"), key_touch);
         write(&sys.join("event0/device/capabilities/abs"), abs_touch);

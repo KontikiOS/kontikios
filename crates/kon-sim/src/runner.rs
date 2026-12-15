@@ -188,7 +188,11 @@ fn present<A: App, F: Frontlight, P: Power, B: Battery>(
             .framebuffer()
             .surface()
             .map_err(SimError::Display)
-            .and_then(|surface| display.present(surface, damage, mode).map_err(SimError::Display))
+            .and_then(|surface| {
+                display
+                    .present(surface, damage, mode)
+                    .map_err(SimError::Display)
+            })
             .and_then(|()| display.wait().map_err(SimError::Display));
         match result {
             Ok(()) => host.present_succeeded(),

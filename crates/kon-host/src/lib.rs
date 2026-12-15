@@ -119,7 +119,8 @@ impl<A: App, F: Frontlight, P: Power, B: Battery> Host<A, F, P, B> {
             request = request.merge(self.dispatch(AppEvent::Touch(touch(TouchPhase::Move, point))));
         } else if !down && self.pointer_down {
             if !self.wake_consumed {
-                request = request.merge(self.dispatch(AppEvent::Touch(touch(TouchPhase::Up, point))));
+                request =
+                    request.merge(self.dispatch(AppEvent::Touch(touch(TouchPhase::Up, point))));
             }
             self.pointer_down = false;
             self.wake_consumed = false;
@@ -577,7 +578,7 @@ mod tests {
         let slide = host.pointer(Point::new(120, 60), true);
         assert_eq!(host.power().state(), PowerState::Active);
         assert_eq!(slide.mode, Some(RefreshMode::Full)); // wake redraw only
-        // Releasing the consumed press produces no click...
+                                                         // Releasing the consumed press produces no click...
         let _ = host.pointer(Point::new(120, 60), false);
         assert_eq!(host.app.clicks, 0);
         // ...and a fresh press/release still clicks exactly once.

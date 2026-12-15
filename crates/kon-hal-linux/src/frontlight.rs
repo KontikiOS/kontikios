@@ -153,12 +153,16 @@ impl Frontlight for SysfsFrontlight {
     /// Re-reads sysfs on every call so external changes (another process,
     /// a hardware key path) are reflected immediately.
     fn level(&self) -> FrontlightLevel {
-        let read = |ch: &Option<Channel>, fallback: u8| -> u8 {
+        // Stale clears only when *every* present channel read successfully;
+        // one channel serving its cached fallback keeps the reading stale.
+        let mut all_ok = true;
+        let mut read = |ch: &Option<Channel>, fallback: u8| -> u8 {
             match ch {
                 Some(c) => match c.read_raw() {
                     Ok(raw) => c.to_byte(raw),
                     Err(e) => {
                         self.note_error(format!("read {}: {e}", c.dir.display()));
+                        all_ok = false;
                         fallback
                     }
                 },
@@ -169,7 +173,7 @@ impl Frontlight for SysfsFrontlight {
             white: read(&self.white, self.cached.white),
             warm: read(&self.warm, self.cached.warm),
         };
-        if self.stale.get() && self.white.as_ref().is_some_and(|c| c.read_raw().is_ok()) {
+        if all_ok {
             self.stale.set(false);
         }
         level
@@ -177,7 +181,7 @@ impl Frontlight for SysfsFrontlight {
 
     fn set_level(&mut self, level: FrontlightLevel) {
         self.cached = level;
-        self.stale.set(false);
+        let mut all_ok = true;
         for (ch, value, label) in [
             (&self.white, level.white, "white"),
             (&self.warm, level.warm, "warm"),
@@ -186,13 +190,18 @@ impl Frontlight for SysfsFrontlight {
                 Some(c) => {
                     if let Err(e) = c.write_raw(c.to_raw(value)) {
                         self.note_error(format!("write {label} {}: {e}", c.dir.display()));
+                        all_ok = false;
                     }
                 }
                 None if value != 0 => {
                     self.note_error(format!("no {label} backlight channel discovered"));
+                    all_ok = false;
                 }
                 None => {}
             }
+        }
+        if all_ok {
+            self.stale.set(false);
         }
     }
 }

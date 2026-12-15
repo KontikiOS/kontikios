@@ -15,6 +15,10 @@ pub enum LinuxHalError {
     Blocked(String),
     InvalidConfig(String),
     NotFound(String),
+    /// `InputHub::next_event` returned because another thread called
+    /// `HubWaker::wake()` — a clean shutdown/cancellation signal, not a
+    /// failure. Only returned when a wakeup was explicitly requested.
+    Woken,
 }
 
 impl fmt::Display for LinuxHalError {
@@ -25,6 +29,7 @@ impl fmt::Display for LinuxHalError {
             Self::Blocked(s) => write!(f, "blocked: {s}"),
             Self::InvalidConfig(s) => write!(f, "invalid configuration: {s}"),
             Self::NotFound(s) => write!(f, "not found: {s}"),
+            Self::Woken => write!(f, "woken"),
         }
     }
 }

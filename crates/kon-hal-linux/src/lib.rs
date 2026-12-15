@@ -39,7 +39,7 @@ pub use display::{
 pub use error::{LinuxHalError, Result};
 pub use frontlight::{FrontlightChannels, SysfsFrontlight};
 pub use input::{
-    capability_contains, discover_devices, parse_records, InputDeviceInfo, InputHub,
+    capability_contains, discover_devices, parse_records, HubWaker, InputDeviceInfo, InputHub,
     LinuxInputEvent, Orientation, RawEvent, TouchConfig, TouchDecoder,
 };
 pub use power::{LinuxPower, PowerCapabilities, SuspendSupport};
