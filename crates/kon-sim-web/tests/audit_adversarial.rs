@@ -40,7 +40,6 @@ fn get(addr: SocketAddr, target: &str) -> String {
 /// value through unchecked). An accidentally empty token is a known trivial
 /// bypass instead of "token required but never satisfiable / rejected".
 #[test]
-#[ignore = "WEB-03: empty token matches ?token= and opens the interface"]
 fn empty_token_must_not_open_the_interface() {
     let server = start(
         NullApp,
@@ -67,7 +66,6 @@ fn empty_token_must_not_open_the_interface() {
 /// holds its thread/FD forever. The server must close incomplete heads
 /// after a deadline.
 #[test]
-#[ignore = "WEB-01: partial request head is held forever (no read deadline)"]
 fn partial_head_must_be_closed_after_deadline() {
     let server = start(
         NullApp,
@@ -99,7 +97,6 @@ fn partial_head_must_be_closed_after_deadline() {
 /// with a token", server.rs:24). `start()` must refuse
 /// unspecified/non-loopback binds when no token is configured.
 #[test]
-#[ignore = "WEB-02: 0.0.0.0 bind without token is accepted (warning only)"]
 fn non_loopback_bind_without_token_must_be_refused() {
     let res = start(
         NullApp,

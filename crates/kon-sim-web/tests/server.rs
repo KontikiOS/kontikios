@@ -339,10 +339,12 @@ fn idle_connection_receives_no_traffic() {
 
 #[test]
 fn wildcard_bind_can_shut_down() {
+    // Wildcard bind now requires a token (WEB-02); shutdown semantics are
+    // what this test actually exercises.
     let config = WebConfig {
         bind: String::from("0.0.0.0"),
         port: 0,
-        token: None,
+        token: Some(String::from("shutdown-test")),
     };
     let server = start(TestApp::new(), config).unwrap();
     let (sender, receiver) = std::sync::mpsc::channel();

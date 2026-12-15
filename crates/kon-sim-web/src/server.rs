@@ -25,12 +25,35 @@ const INDEX: &str = include_str!("../assets/index.html");
 /// Address and access policy for the browser simulator.
 #[derive(Debug, Clone)]
 pub struct WebConfig {
-    /// Interface to bind. Defaults to loopback; use `0.0.0.0` only with a token.
+    /// Interface to bind. Defaults to loopback. A non-loopback bind
+    /// requires a non-empty token (enforced by [`start`]); without one the
+    /// control interface would be unauthenticated on the network.
     pub bind: String,
     /// TCP port. `0` asks the operating system for a free port.
     pub port: u16,
     /// Optional shared token required as `?token=...` on every route.
     pub token: Option<String>,
+}
+
+/// True when `bind` names only the loopback interface.
+fn is_loopback_bind(bind: &str) -> bool {
+    match bind.parse::<IpAddr>() {
+        Ok(ip) => ip.is_loopback(),
+        Err(_) => bind.eq_ignore_ascii_case("localhost"),
+    }
+}
+
+/// Refuses configurations that would expose the control interface
+/// unauthenticated: non-loopback bind without a non-empty token.
+fn validate_config(config: &WebConfig) -> io::Result<()> {
+    let has_token = config.token.as_ref().is_some_and(|t| !t.is_empty());
+    if !is_loopback_bind(&config.bind) && !has_token {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "non-loopback bind requires a non-empty token (or bind 127.0.0.1 and use SSH forwarding)",
+        ));
+    }
+    Ok(())
 }
 
 impl Default for WebConfig {
@@ -45,7 +68,24 @@ impl Default for WebConfig {
 
 type Snapshot = Arc<Mutex<Vec<u8>>>;
 
-type Client = (u64, mpsc::Sender<Outbound>);
+type Client = (u64, mpsc::SyncSender<Outbound>);
+
+/// Concurrency bound for connection threads; beyond it new connections are
+/// refused by dropping the stream.
+const MAX_CONNECTIONS: usize = 64;
+/// Deadline for a client to send a complete request head (slow-loris guard).
+const HEAD_TIMEOUT: Duration = Duration::from_secs(2);
+/// Deadline for any single socket write (slow-consumer guard; also bounds
+/// how long a writer thread can block a shutdown join).
+const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
+
+struct ConnGuard(Arc<std::sync::atomic::AtomicUsize>);
+
+impl Drop for ConnGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
 
 #[derive(Clone)]
 enum Outbound {
@@ -58,7 +98,7 @@ enum Outbound {
 enum Event {
     Connect {
         id: u64,
-        out: mpsc::Sender<Outbound>,
+        out: mpsc::SyncSender<Outbound>,
     },
     Client {
         text: String,
@@ -76,7 +116,7 @@ pub struct SimServer {
     shutdown: Arc<AtomicBool>,
     accept: Option<JoinHandle<()>>,
     worker: Option<JoinHandle<()>>,
-    events: mpsc::Sender<Event>,
+    events: mpsc::SyncSender<Event>,
 }
 
 impl SimServer {
@@ -119,6 +159,7 @@ impl Drop for SimServer {
 
 /// Binds a port, starts the application worker and returns immediately.
 pub fn start<A: App + Send + 'static>(app: A, config: WebConfig) -> io::Result<SimServer> {
+    validate_config(&config)?;
     let screen = DisplayInfo::KONTIKI2.size;
     let listener = bind(&config)?;
     let addr = listener.local_addr()?;
@@ -126,7 +167,8 @@ pub fn start<A: App + Send + 'static>(app: A, config: WebConfig) -> io::Result<S
     let shutdown = Arc::new(AtomicBool::new(false));
     let snapshot: Snapshot = Arc::new(Mutex::new(vec![255u8; screen.area()]));
 
-    let (events, receiver) = mpsc::channel();
+    // Bounded: a stalled consumer must never grow host memory without limit.
+    let (events, receiver) = mpsc::sync_channel(1024);
     let worker = {
         let snapshot = snapshot.clone();
         thread::Builder::new()
@@ -143,16 +185,28 @@ pub fn start<A: App + Send + 'static>(app: A, config: WebConfig) -> io::Result<S
             .name(String::from("kon-web-http"))
             .spawn(move || {
                 let next_id = AtomicU64::new(1);
+                let active = Arc::new(std::sync::atomic::AtomicUsize::new(0));
                 for incoming in listener.incoming() {
                     if shutdown.load(Ordering::SeqCst) {
                         break;
                     }
-                    let Ok(stream) = incoming else { continue };
+                    let Ok(stream) = incoming else {
+                        // Transient accept errors (e.g. FD exhaustion) must
+                        // not spin the loop at 100% CPU.
+                        thread::sleep(Duration::from_millis(10));
+                        continue;
+                    };
+                    if active.load(Ordering::SeqCst) >= MAX_CONNECTIONS {
+                        continue; // drop the stream: refusing the connection
+                    }
+                    active.fetch_add(1, Ordering::SeqCst);
+                    let guard = ConnGuard(Arc::clone(&active));
                     let id = next_id.fetch_add(1, Ordering::Relaxed);
                     let events = events.clone();
                     let config = config.clone();
                     let snapshot = snapshot.clone();
                     thread::spawn(move || {
+                        let _guard = guard;
                         if let Err(error) =
                             handle_connection(stream, &config, &events, &snapshot, id)
                         {
@@ -238,11 +292,15 @@ fn is_disconnect(error: &io::Error) -> bool {
 fn handle_connection(
     stream: TcpStream,
     config: &WebConfig,
-    events: &mpsc::Sender<Event>,
+    events: &mpsc::SyncSender<Event>,
     snapshot: &Snapshot,
     id: u64,
 ) -> io::Result<()> {
     stream.set_nodelay(true)?;
+    // Slow-loris guard for the request head; cleared for WebSocket below
+    // (idle WS connections must be allowed to stay open indefinitely).
+    stream.set_read_timeout(Some(HEAD_TIMEOUT))?;
+    stream.set_write_timeout(Some(WRITE_TIMEOUT))?;
     let mut stream = stream;
     let Some(request) = http::read_request(&mut stream)? else {
         return Ok(());
@@ -278,7 +336,8 @@ fn handle_connection(
         ),
         "/screenshot.png" => screenshot(&mut stream, snapshot),
         "/ws" => {
-            if !origin_ok(&request) {
+            stream.set_read_timeout(None)?;
+            if !origin_ok(&request, config) {
                 return http::respond(
                     &mut stream,
                     "403 Forbidden",
@@ -302,26 +361,57 @@ fn handle_connection(
 fn token_ok(config: &WebConfig, query: &str) -> bool {
     match &config.token {
         None => true,
-        Some(expected) => http::query_token(query) == Some(expected.as_str()),
+        // An empty configured token must never authenticate (fail closed):
+        // `?token=` matching `""` would be a known trivial bypass.
+        Some(expected) if expected.is_empty() => false,
+        Some(expected) => http::query_token(query).is_some_and(|given| {
+            given.len() == expected.len()
+                && given
+                    .bytes()
+                    .zip(expected.bytes())
+                    .fold(0u8, |acc, (a, b)| acc | (a ^ b))
+                    == 0
+        }),
     }
 }
 
 /// Rejects cross-site WebSocket upgrades: the `Origin` authority must match the
 /// `Host` header the request was sent to. Non-browser clients without an
 /// `Origin` header are allowed and are still subject to the token.
-fn origin_ok(request: &Request) -> bool {
+///
+/// On a loopback bind the `Host` itself must additionally name a loopback
+/// authority: otherwise a DNS-rebinding origin becomes "same-origin" to the
+/// server by construction (its Host matches its own Origin).
+fn origin_ok(request: &Request, config: &WebConfig) -> bool {
     let Some(origin) = request.header("origin") else {
         return true;
     };
     let Some(host) = request.header("host") else {
         return false;
     };
+    if is_loopback_bind(&config.bind) && !is_loopback_authority(host) {
+        return false;
+    }
     let authority = origin
         .split_once("://")
         .map(|(_, rest)| rest)
         .unwrap_or(origin);
     let authority = authority.split('/').next().unwrap_or(authority);
     authority.eq_ignore_ascii_case(host)
+}
+
+/// True when a `Host` header authority names a loopback host (any port).
+fn is_loopback_authority(host: &str) -> bool {
+    let name = if let Some(rest) = host.strip_prefix('[') {
+        // IPv6 literal: [::1]:port
+        match rest.split(']').next() {
+            Some(inner) => inner,
+            None => return false,
+        }
+    } else {
+        host.split(':').next().unwrap_or(host)
+    };
+    name.eq_ignore_ascii_case("localhost") || name == "127.0.0.1" || name == "::1"
 }
 
 fn screenshot(stream: &mut TcpStream, snapshot: &Snapshot) -> io::Result<()> {
@@ -355,12 +445,14 @@ fn screenshot(stream: &mut TcpStream, snapshot: &Snapshot) -> io::Result<()> {
 fn websocket(
     mut stream: TcpStream,
     request: &Request,
-    events: &mpsc::Sender<Event>,
+    events: &mpsc::SyncSender<Event>,
     id: u64,
 ) -> io::Result<()> {
     ws::accept(&mut stream, request)?;
 
-    let (out, out_rx) = mpsc::channel();
+    // Bounded outbound queue: a client that stops reading is dropped by
+    // the host worker (try_send fails) instead of growing memory forever.
+    let (out, out_rx) = mpsc::sync_channel(8);
     if events
         .send(Event::Connect {
             id,
@@ -395,7 +487,7 @@ fn websocket(
                 }
             }
             Ok(Some(Frame::Ping(payload))) => {
-                let _ = out.send(Outbound::Pong(payload));
+                let _ = out.try_send(Outbound::Pong(payload));
             }
             Ok(Some(Frame::Close)) | Ok(None) => break,
             Ok(Some(_)) => {}
@@ -404,8 +496,11 @@ fn websocket(
     }
 
     let _ = events.send(Event::Disconnect { id });
-    let _ = out.send(Outbound::Close);
+    let _ = out.try_send(Outbound::Close);
     drop(out);
+    // Force any writer blocked in write_all to fail fast instead of
+    // hanging this join (write timeout also bounds it).
+    let _ = stream.shutdown(std::net::Shutdown::Both);
     let _ = writer.join();
     Ok(())
 }
@@ -465,7 +560,7 @@ fn run_host<A: App>(app: A, events: mpsc::Receiver<Event>, snapshot: Snapshot) {
     }
 
     for (_, out) in &clients {
-        let _ = out.send(Outbound::Close);
+        let _ = out.try_send(Outbound::Close);
     }
 }
 
@@ -516,7 +611,9 @@ fn publish<A: App, F: Frontlight, P: Power, B: Battery>(
 }
 
 fn send_all(clients: &mut Vec<Client>, message: Outbound) {
-    clients.retain(|(_, out)| out.send(message.clone()).is_ok());
+    // try_send: a client whose queue is full is not reading — drop it; it
+    // resyncs from the full frame on reconnect.
+    clients.retain(|(_, out)| out.try_send(message.clone()).is_ok());
 }
 
 fn store_snapshot(snapshot: &Snapshot, pixels: &[u8]) {

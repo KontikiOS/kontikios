@@ -62,9 +62,17 @@ pub fn read_frame(stream: &mut TcpStream) -> io::Result<Option<Frame>> {
     }
 
     let fin = header[0] & 0x80 != 0;
+    let rsv = header[0] & 0x70;
     let opcode = header[0] & 0x0f;
     let masked = header[1] & 0x80 != 0;
     let mut length = (header[1] & 0x7f) as u64;
+
+    if rsv != 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "websocket extensions are not supported (RSV bits set)",
+        ));
+    }
 
     if length == 126 {
         let mut bytes = [0u8; 2];
@@ -80,6 +88,13 @@ pub fn read_frame(stream: &mut TcpStream) -> io::Result<Option<Frame>> {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "websocket frame too large",
+        ));
+    }
+    // RFC 6455: control frames (Close/Ping/Pong) carry at most 125 bytes.
+    if opcode >= 0x8 && length > 125 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "websocket control frame too large",
         ));
     }
     if !masked {
