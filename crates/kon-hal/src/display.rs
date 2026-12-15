@@ -129,6 +129,20 @@ pub trait Display {
     ///
     /// Damage rectangles are in panel coordinates. When `mode` is `Full`, the
     /// backend refreshes the whole panel and may ignore `damage`.
+    ///
+    /// Backend obligations the caller relies on:
+    /// * A backend that derives drive waveforms from gray-level transitions
+    ///   must retain the previous frame's levels itself; `present` only
+    ///   carries intent plus the new frame.
+    /// * At entry, and after any error, cancellation, or skipped frame, the
+    ///   physical pixel state must be treated as **unknown**. A backend must
+    ///   never invent a previous level (e.g. assume white) to select a
+    ///   waveform; recovery from unknown state is a backend INIT policy.
+    /// * Returning `Ok` from `present` (or an atomic commit / flip
+    ///   completing) does **not** mean the electrophoretic update finished.
+    ///   Only [`Display::wait`] returning `Ok` after this present may be
+    ///   treated as completion, and the presented buffer must not be reused
+    ///   or mutated until then.
     fn present(
         &mut self,
         frame: Surface<'_>,

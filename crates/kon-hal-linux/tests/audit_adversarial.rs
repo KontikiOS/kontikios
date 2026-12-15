@@ -144,7 +144,6 @@ fn mock_caps() -> DrmCapabilities {
 /// Per EINK_DISPLAY_CONTRACT.md final-v2, commit/flip success is explicitly
 /// NOT update completion. State must stay `Presenting` until `wait()`.
 #[test]
-#[ignore = "RND-01: DrmDisplay marks Completed at commit, before wait()"]
 fn state_must_not_be_completed_before_wait() {
     let mut display = DrmDisplay::new(MockDrmBackend::new(mock_caps())).unwrap();
     let data = vec![200u8; 1872 * 1404];
@@ -165,7 +164,6 @@ fn state_must_not_be_completed_before_wait() {
 /// differs from the allocated buffer must be an error, not a silent crop
 /// that leaves stale bytes in the remainder of the buffer.
 #[test]
-#[ignore = "RND-03: mismatched frame size is silently truncated into the first buffer"]
 fn mismatched_frame_size_must_be_rejected() {
     let mut display = DrmDisplay::new(MockDrmBackend::new(mock_caps())).unwrap();
     let small = vec![10u8; 100 * 100];

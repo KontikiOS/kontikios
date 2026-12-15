@@ -136,11 +136,16 @@ impl DrmBackend for MockDrmBackend {
             self.fail_next_commit = false;
             return Err(DisplayError::Backend("injected commit failure".into()));
         }
+        if frame.size() != buffer.size {
+            return Err(DisplayError::InvalidSurface(
+                "frame size differs from allocated buffer size",
+            ));
+        }
         let stored = self
             .buffers
             .get_mut(&buffer.id)
             .ok_or_else(|| DisplayError::Backend("unknown buffer id".into()))?;
-        for y in 0..frame.size().height.min(buffer.size.height) {
+        for y in 0..frame.size().height {
             if let Some(row) = frame.row(y) {
                 let start = y as usize * buffer.stride;
                 stored[start..start + row.len().min(buffer.stride)]
@@ -225,12 +230,23 @@ impl DrmBackend for BlockedDrmBackend {
 /// `kon-hal::Display` adapter over any [`DrmBackend`]: lazy one-time
 /// allocation, then commit + completion tracking. Partial requests are
 /// always accepted; the backend decides promotion internally.
+///
+/// Completion semantics follow the final-v2 E-Ink contract: a successful
+/// commit is **not** refresh completion. The adapter stays in
+/// [`DrmState::Presenting`] after `present` until [`Display::wait`] (or the
+/// internal wait before a subsequent `present`) confirms the sequence, and
+/// the single buffer is never rewritten while its sequence is unconfirmed.
+/// This adapter is a *template* for talking to a future SEPDC service, not a
+/// direct Gray8→DRM modeset path: the service owns waveform packing, the
+/// kernel only transports wire frames.
 pub struct DrmDisplay<B: DrmBackend> {
     backend: B,
     info: DisplayInfo,
     buffer: Option<DrmBuffer>,
     state: DrmState,
     last_sequence: Option<u64>,
+    /// Sequence committed but not yet confirmed via `wait`.
+    pending: Option<u64>,
 }
 
 impl<B: DrmBackend> DrmDisplay<B> {
@@ -239,6 +255,9 @@ impl<B: DrmBackend> DrmDisplay<B> {
         let caps = backend.capabilities()?;
         let (size, partial) = match caps.modes.first() {
             Some(&(w, h)) => (Size::new(w, h), caps.supports_partial_refresh),
+            // No connector/mode discovered (e.g. BlockedDrmBackend): the
+            // logical panel size is reported as an *assumption* for layout
+            // planning; present() still fails BLOCKED before any modeset.
             None => (
                 kon_hal::DisplayInfo::KONTIKI2.size,
                 caps.supports_partial_refresh,
@@ -258,6 +277,7 @@ impl<B: DrmBackend> DrmDisplay<B> {
                 DrmState::Created
             },
             last_sequence: None,
+            pending: None,
         })
     }
 
@@ -290,6 +310,15 @@ impl<B: DrmBackend> Display for DrmDisplay<B> {
         mode: RefreshMode,
     ) -> Result<(), DisplayError> {
         self.state = DrmState::Presenting;
+        // Never rewrite the one buffer while its sequence is unconfirmed:
+        // wait for the previous update to finish first.
+        if let Some(seq) = self.pending.take() {
+            if let Err(e) = self.backend.wait(seq) {
+                self.pending = Some(seq);
+                self.state = DrmState::Failed;
+                return Err(e);
+            }
+        }
         if self.buffer.is_none() {
             match self.backend.allocate(frame.size(), frame_format(&frame)) {
                 Ok(buf) => {
@@ -303,10 +332,19 @@ impl<B: DrmBackend> Display for DrmDisplay<B> {
             }
         }
         let buffer = self.buffer.expect("allocated above");
+        if frame.size() != buffer.size {
+            self.state = DrmState::Failed;
+            return Err(DisplayError::InvalidSurface(
+                "frame size differs from allocated buffer size",
+            ));
+        }
         match self.backend.commit(&buffer, frame, damage, mode) {
             Ok(seq) => {
                 self.last_sequence = Some(seq);
-                self.state = DrmState::Completed;
+                self.pending = Some(seq);
+                // Commit success is not completion: stay Presenting until
+                // wait() (or the next present's internal wait) confirms.
+                self.state = DrmState::Presenting;
                 Ok(())
             }
             Err(e) => {
@@ -317,13 +355,14 @@ impl<B: DrmBackend> Display for DrmDisplay<B> {
     }
 
     fn wait(&mut self) -> Result<(), DisplayError> {
-        match self.last_sequence {
+        match self.pending.take() {
             Some(seq) => match self.backend.wait(seq) {
                 Ok(()) => {
                     self.state = DrmState::Completed;
                     Ok(())
                 }
                 Err(e) => {
+                    self.pending = Some(seq);
                     self.state = DrmState::Failed;
                     Err(e)
                 }
@@ -369,7 +408,8 @@ mod tests {
         display
             .present(surface, &damage, RefreshMode::Partial)
             .unwrap();
-        assert_eq!(display.state(), DrmState::Completed);
+        // Commit success is not completion: still Presenting until wait().
+        assert_eq!(display.state(), DrmState::Presenting);
         assert_eq!(display.last_sequence(), Some(1));
 
         let data2 = frame(1872, 1404, 90);
@@ -392,7 +432,9 @@ mod tests {
                 .unwrap()[0],
             90
         );
-        assert_eq!(display.backend().waits(), &[2]);
+        // Second present internally waited seq 1 before reusing the buffer;
+        // the explicit wait() afterwards confirmed seq 2.
+        assert_eq!(display.backend().waits(), &[1, 2]);
     }
 
     #[test]
@@ -418,6 +460,8 @@ mod tests {
         assert_eq!(display.state(), DrmState::Failed);
         let surface = Surface::new(&data, Size::new(1872, 1404), 1872).unwrap();
         display.present(surface, &[], RefreshMode::Full).unwrap();
+        assert_eq!(display.state(), DrmState::Presenting);
+        display.wait().unwrap();
         assert_eq!(display.state(), DrmState::Completed);
     }
 
