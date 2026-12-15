@@ -96,15 +96,21 @@ esac
 SPECIAL="$(find "$ROOTFS" ! \( -type f -o -type d -o -type l \) -print | head -5)"
 [ -z "$SPECIAL" ] || fail "rootfs contains special files (devices/fifos/sockets): $SPECIAL"
 
-FW="$(find "$ROOTFS" -type f -path '*/firmware/*' | head -5)"
-[ -z "$FW" ] || fail "firmware blobs must not ship in the KontikiOS rootfs: $FW"
-if find "$ROOTFS" \( -type f -o -type d -o -type l \) -printf '%p\n' | grep -qP '\t'; then
+FW="$(find "$ROOTFS" \( -type f -o -type l \) -path '*/firmware/*' | head -5)"
+[ -z "$FW" ] || fail "firmware files or links must not ship in the KontikiOS rootfs: $FW"
+# The line-based manifest cannot represent tab or newline filenames; reject
+# both (NUL-delimited find output, so the check itself is unambiguous).
+if find "$ROOTFS" \( -type f -o -type d -o -type l \) -print0 | grep -qzP '\t'; then
   fail "rootfs contains a filename with a tab (unsupported)"
 fi
-# shortcut: filenames with newlines are unsupported by the line-based
-# manifest; upgrade to a NUL-delimited format if a real rootfs needs them.
+if find "$ROOTFS" \( -type f -o -type d -o -type l \) -print0 | grep -qzP '\n'; then
+  fail "rootfs contains a filename with a newline (unsupported)"
+fi
 
 mkdir -p "$OUT"
+case "$(cd "$OUT" && pwd -P)" in
+  /dev*|*mmcblk*) fail "refusing block-device-like --out path '$OUT' (resolved)" ;;
+esac
 IMAGE="$OUT/rootfs.tar"
 IMAGE_REL="rootfs.tar"
 

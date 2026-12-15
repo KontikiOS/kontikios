@@ -183,3 +183,42 @@ fn builder_rejects_firmware_and_bad_args() {
     assert!(!ok, "non-arm64 arch must fail");
     let _ = fs::remove_dir_all(&base);
 }
+
+#[test]
+fn builder_rejects_newline_names_and_firmware_symlinks() {
+    // Newline in a filename would corrupt the line-based rootfs.manifest.
+    let base = temp_dir("newline");
+    let rootfs = base.join("rootfs");
+    fixture(&rootfs);
+    fs::write(rootfs.join("usr/bin/bad\nname"), b"x").unwrap();
+    let (ok, log) = run_builder(&[
+        "--from-dir",
+        rootfs.to_str().unwrap(),
+        "--out",
+        base.join("out").to_str().unwrap(),
+        "--transaction-id",
+        "11",
+    ]);
+    assert!(!ok, "newline filename must be rejected: {log}");
+    let _ = fs::remove_dir_all(&base);
+
+    // A symlink into a firmware directory is firmware content by policy,
+    // even though the link target itself is not shipped as a regular file.
+    let base = temp_dir("fwlink");
+    let rootfs = base.join("rootfs");
+    fixture(&rootfs);
+    fs::create_dir_all(rootfs.join("lib/firmware/qcom")).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("/etc/hostname", rootfs.join("lib/firmware/qcom/link.bin"))
+        .unwrap();
+    let (ok, log) = run_builder(&[
+        "--from-dir",
+        rootfs.to_str().unwrap(),
+        "--out",
+        base.join("out").to_str().unwrap(),
+        "--transaction-id",
+        "11",
+    ]);
+    assert!(!ok, "firmware symlink must be rejected: {log}");
+    let _ = fs::remove_dir_all(&base);
+}
