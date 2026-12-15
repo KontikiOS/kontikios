@@ -17,7 +17,7 @@ use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
 
 use crate::allowlist::{check_write_allowlist, HardwareArea, WriteProfile, WriteRequest};
-use crate::backup::{ensure_off_host_path, verify_backup_completeness, BackupEntry};
+use crate::backup::{verify_backup_completeness, verify_backup_directory, BackupEntry};
 use crate::device::{
     verify_device_identity, verify_hardware_compatibility, CompatibilityInput, DeviceIdentity,
     KonctlError, PowerStatus, KONTIKI2_BOARD_ID, KONTIKI2_MSM_ID, KONTIKI2_SECTOR_SIZE,
@@ -144,6 +144,13 @@ fn parse_u64(map: &HashMap<&str, &str>, key: &str) -> Result<u64, KonctlError> {
         .map_err(|_| install_err(format!("manifest key '{key}' is not a valid u64: '{v}'")))
 }
 
+/// Checked narrowing: a value like 2^32+1 must be rejected, not wrap
+/// (`as u32`) into a colliding valid value such as format_version 1.
+fn parse_u32_narrow(map: &HashMap<&str, &str>, key: &str) -> Result<u32, KonctlError> {
+    let v = parse_u64(map, key)?;
+    u32::try_from(v).map_err(|_| install_err(format!("manifest key '{key}'={v} out of u32 range")))
+}
+
 fn parse_manfid(s: &str) -> Result<u32, KonctlError> {
     let t = s.trim();
     let v = if let Some(hex) = t.strip_prefix("0x").or_else(|| t.strip_prefix("0X")) {
@@ -225,7 +232,7 @@ pub fn parse_install_manifest(text: &str) -> Result<InstallManifest, KonctlError
     validate_rel_path(&get("image_rel_path"))?;
     validate_rel_path(&get("backup_manifest_name"))?;
     Ok(InstallManifest {
-        format_version: parse_u64(&map, "format_version")? as u32,
+        format_version: parse_u32_narrow(&map, "format_version")?,
         transaction_id: parse_u64(&map, "transaction_id")?,
         device: get("device"),
         dt_compatible: get("dt_compatible"),
@@ -233,7 +240,7 @@ pub fn parse_install_manifest(text: &str) -> Result<InstallManifest, KonctlError
         emmc_manfid: parse_manfid(map["emmc_manfid"])?,
         sector_size: parse_u64(&map, "sector_size")?,
         total_sectors: parse_u64(&map, "total_sectors")?,
-        partition_count: parse_u64(&map, "partition_count")? as u32,
+        partition_count: parse_u32_narrow(&map, "partition_count")?,
         target_partition: get("target_partition"),
         target_start_lba: parse_u64(&map, "target_start_lba")?,
         target_sectors: parse_u64(&map, "target_sectors")?,
@@ -442,15 +449,17 @@ pub fn plan_install(
     let gpt = input.gpt;
     let part = gpt.find(&manifest.target_partition).unwrap();
 
-    if manifest.backup_required {
-        let entries = input.backup_entries.ok_or_else(|| {
-            install_err("manifest requires an off-host backup, but no backup manifest was supplied")
-        })?;
-        verify_backup_completeness(entries)?;
-        if let Some(dir) = input.backup_dir {
-            ensure_off_host_path(dir)?;
-        }
-        let _ = &manifest.backup_manifest_name; // recorded for the audit trail
+    // A verified off-host backup is a hard precondition for *any* install:
+    // the manifest flag can only add requirements, never opt out
+    // (INSTALLATION_DESIGN Stage 3). Completeness (names+sizes) is always
+    // checked; when a backup directory is supplied the actual files' sizes
+    // and SHA-256 are verified too.
+    let entries = input.backup_entries.ok_or_else(|| {
+        install_err("an off-host backup manifest is required before any install (none supplied)")
+    })?;
+    verify_backup_completeness(entries)?;
+    if let Some(dir) = input.backup_dir {
+        verify_backup_directory(dir, entries)?;
     }
 
     let sectors_needed = ceil_sectors(manifest.image_bytes, manifest.sector_size)?;
@@ -739,6 +748,66 @@ fn io_err(ctx: &str, e: std::io::Error) -> KonctlError {
 pub struct FileBackend {
     root: PathBuf,
     free_bytes: u64,
+    /// Held exclusive lock on the root directory (unix): concurrent
+    /// install/boot operations on one target root are refused instead of
+    /// interleaving state commits. Released automatically on drop/crash.
+    _lock: Option<fs::File>,
+}
+
+/// Acquires the per-root install lock (flock LOCK_EX|LOCK_NB on the root
+/// directory fd). The returned `File` must be kept alive by the backend.
+fn acquire_install_lock(root: &Path) -> Result<Option<fs::File>, KonctlError> {
+    #[cfg(unix)]
+    {
+        use std::os::fd::AsRawFd;
+        extern "C" {
+            fn flock(fd: i32, operation: i32) -> i32;
+        }
+        const LOCK_EX: i32 = 2;
+        const LOCK_NB: i32 = 4;
+        let file = fs::File::open(root).map_err(|e| io_err("opening target root for lock", e))?;
+        let rc = unsafe { flock(file.as_raw_fd(), LOCK_EX | LOCK_NB) };
+        if rc != 0 {
+            return Err(install_err(format!(
+                "another konctl process holds the install lock on '{}' (concurrent installs are refused)",
+                root.display()
+            )));
+        }
+        Ok(Some(file))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = root;
+        Ok(None)
+    }
+}
+
+/// Real free space of the filesystem containing `path` via statvfs
+/// (first five `unsigned long` fields have a stable layout on Linux
+/// aarch64/x86_64 for both glibc and musl). Returns `None` on any failure,
+/// in which case the caller-supplied value stands.
+#[cfg(unix)]
+fn real_free_bytes(path: &Path) -> Option<u64> {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+    extern "C" {
+        fn statvfs(path: *const std::ffi::c_char, buf: *mut u8) -> i32;
+    }
+    let cpath = CString::new(path.as_os_str().as_bytes()).ok()?;
+    let mut buf = [0u8; 256];
+    let rc = unsafe { statvfs(cpath.as_ptr(), buf.as_mut_ptr()) };
+    if rc != 0 {
+        return None;
+    }
+    let field = |off: usize| u64::from_le_bytes(buf[off..off + 8].try_into().unwrap());
+    let frsize = field(8); // f_frsize
+    let bavail = field(32); // f_bavail
+    frsize.checked_mul(bavail)
+}
+
+#[cfg(not(unix))]
+fn real_free_bytes(_path: &Path) -> Option<u64> {
+    None
 }
 
 #[cfg(unix)]
@@ -752,6 +821,23 @@ fn no_follow(opts: &mut fs::OpenOptions) {
 fn no_follow(_opts: &mut fs::OpenOptions) {}
 
 fn create_no_follow(path: &Path) -> std::io::Result<fs::File> {
+    // O_NOFOLLOW stops symlinks but not hardlinks or special files: a planted
+    // hardlink to an outside file would be truncated through this name, and
+    // a FIFO/device would be opened as the temp file. Refuse any existing
+    // final component that is not a singly-linked regular file. (A symlink
+    // is left for O_NOFOLLOW to fail with ELOOP.)
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if let Ok(md) = fs::symlink_metadata(path) {
+            if !md.file_type().is_symlink() && (!md.is_file() || md.nlink() > 1) {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "refusing to truncate non-regular or hardlinked install path component",
+                ));
+            }
+        }
+    }
     let mut opts = fs::OpenOptions::new();
     opts.write(true).create(true).truncate(true);
     no_follow(&mut opts);
@@ -799,10 +885,7 @@ impl FileBackend {
                     canonical.display()
                 )));
             }
-            return Ok(Self {
-                root: canonical,
-                free_bytes,
-            });
+            return Self::finish(canonical, free_bytes);
         }
         fs::create_dir_all(&root).map_err(|e| io_err("creating target root", e))?;
         let canonical =
@@ -813,9 +896,22 @@ impl FileBackend {
                 canonical.display()
             )));
         }
+        Self::finish(canonical, free_bytes)
+    }
+
+    fn finish(root: PathBuf, supplied_free: u64) -> Result<Self, KonctlError> {
+        let lock = acquire_install_lock(&root)?;
+        // The caller-supplied figure (e.g. from `df` output pasted by an
+        // operator) is advisory: never trust more than the filesystem
+        // actually reports when it can be queried.
+        let free_bytes = match real_free_bytes(&root) {
+            Some(real) => supplied_free.min(real),
+            None => supplied_free,
+        };
         Ok(Self {
-            root: canonical,
+            root,
             free_bytes,
+            _lock: lock,
         })
     }
 
@@ -1203,6 +1299,27 @@ pub fn run_install<B: TargetBackend>(
         )));
     }
 
+    // Replay/monotonicity guard: an older transaction than the journal's
+    // newest, or the exact transaction after it already committed, is
+    // refused. Retrying an *interrupted* transaction (non-terminal phase)
+    // remains allowed after recover().
+    if let Some(prev) = read_journal(backend) {
+        let terminal = matches!(
+            prev.phase,
+            TxPhase::StateStaged | TxPhase::Booted | TxPhase::Confirmed | TxPhase::RolledBack
+        );
+        if prev.tx_id > manifest.transaction_id
+            || (prev.tx_id == manifest.transaction_id && terminal)
+        {
+            return Err(install_err(format!(
+                "transaction {} refused as replay/out-of-order: journal is at tx {} phase {}",
+                manifest.transaction_id,
+                prev.tx_id,
+                prev.phase.as_str()
+            )));
+        }
+    }
+
     let tx = manifest.transaction_id;
     let target = manifest.target_slot;
     let mut jseq = read_journal(backend).map(|r| r.seq);
@@ -1248,7 +1365,7 @@ pub fn run_install<B: TargetBackend>(
             manifest.image_sha256, actual
         )));
     }
-    let _ = journal(backend, TxPhase::ImageVerified);
+    journal(backend, TxPhase::ImageVerified)?;
 
     if fault == FaultPoint::BeforeRename {
         return Err(install_err(
@@ -1256,7 +1373,19 @@ pub fn run_install<B: TargetBackend>(
         ));
     }
     backend.rename_rel(&tmp_name, &slot_image_name(target))?;
-    let _ = journal(backend, TxPhase::Renamed);
+    // Verify what actually landed under the slot name before committing to
+    // it: substitution between the temp hash check and the rename (or a
+    // torn rename) must not be staged as good.
+    let landed = backend.hash_rel(&slot_image_name(target))?;
+    if landed != manifest.image_sha256 {
+        let _ = backend.remove_rel(&slot_image_name(target));
+        let _ = journal(backend, TxPhase::Failed);
+        return Err(install_err(format!(
+            "renamed slot image SHA-256 mismatch: expected {}, got {} (removed, active slot unchanged)",
+            manifest.image_sha256, landed
+        )));
+    }
+    journal(backend, TxPhase::Renamed)?;
 
     if fault == FaultPoint::BeforeStateWrite {
         return Err(install_err(
@@ -1265,7 +1394,7 @@ pub fn run_install<B: TargetBackend>(
     }
     let staged = current.stage_update(target)?;
     persist_state(backend, &staged)?;
-    let _ = journal(backend, TxPhase::StateStaged);
+    journal(backend, TxPhase::StateStaged)?;
 
     if fault == FaultPoint::AfterStateStaged {
         return Err(install_err(
@@ -1292,6 +1421,10 @@ pub fn boot_once<B: TargetBackend>(backend: &mut B) -> Result<(Slot, SlotState),
             && next.active_healthy
             && next.active_slot == current.fallback_slot
             && current.active_slot != current.fallback_slot;
+        // Journal is an audit trail here; the persisted slot state above is
+        // authoritative. A journal-write failure must not fail the boot
+        // decision (retrying boot_step would double-decrement try_count),
+        // and recover() classifies from state first.
         let _ = write_journal(
             backend,
             prev_journal.as_ref().map(|r| r.seq),
@@ -1317,14 +1450,14 @@ pub fn confirm_boot<B: TargetBackend>(backend: &mut B) -> Result<SlotState, Konc
     let next = current.health_confirm();
     persist_state(backend, &next)?;
     if let Some(prev) = read_journal(backend) {
-        let _ = write_journal(
+        write_journal(
             backend,
             Some(prev.seq),
             prev.tx_id,
             TxPhase::Confirmed,
             next.active_slot,
             &prev.image_sha256,
-        );
+        )?;
     }
     Ok(next)
 }
@@ -1335,14 +1468,14 @@ pub fn manual_rollback<B: TargetBackend>(backend: &mut B) -> Result<SlotState, K
     let next = current.manual_rollback()?;
     persist_state(backend, &next)?;
     if let Some(prev) = read_journal(backend) {
-        let _ = write_journal(
+        write_journal(
             backend,
             Some(prev.seq),
             prev.tx_id,
             TxPhase::RolledBack,
             next.active_slot,
             &prev.image_sha256,
-        );
+        )?;
     }
     Ok(next)
 }
@@ -1377,20 +1510,36 @@ pub fn recover<B: TargetBackend>(backend: &mut B) -> Result<RecoveryReport, Konc
     }
     let state = read_state(backend)?;
     let journal = read_journal(backend);
-    let outcome = match (&journal, &state) {
-        (None, None) => RecoveryOutcome::Fresh,
-        (Some(j), _) => match j.phase {
-            TxPhase::StateStaged | TxPhase::Booted => RecoveryOutcome::PendingBoot,
-            TxPhase::Confirmed | TxPhase::RolledBack => RecoveryOutcome::HealthyConfirmed,
-            _ => RecoveryOutcome::InterruptedBeforeCommit,
-        },
-        (None, Some(s)) => {
-            if s.active_healthy {
-                RecoveryOutcome::HealthyConfirmed
-            } else {
-                RecoveryOutcome::PendingBoot
+    // State is authoritative for the boot decision; the journal is an audit
+    // trail. A pending (unhealthy) state always reports PendingBoot even if
+    // the StateStaged journal write was lost. A healthy state with a
+    // pre-commit journal phase reports InterruptedBeforeCommit (the
+    // interrupted transaction changed nothing bootable).
+    let outcome = match &state {
+        Some(s) if !s.active_healthy => RecoveryOutcome::PendingBoot,
+        Some(_) => match &journal {
+            Some(j)
+                if matches!(
+                    j.phase,
+                    TxPhase::Planned
+                        | TxPhase::WritingImage
+                        | TxPhase::ImageVerified
+                        | TxPhase::Renamed
+                        | TxPhase::Failed
+                ) =>
+            {
+                RecoveryOutcome::InterruptedBeforeCommit
             }
-        }
+            _ => RecoveryOutcome::HealthyConfirmed,
+        },
+        None => match &journal {
+            None => RecoveryOutcome::Fresh,
+            Some(j) => match j.phase {
+                TxPhase::StateStaged | TxPhase::Booted => RecoveryOutcome::PendingBoot,
+                TxPhase::Confirmed | TxPhase::RolledBack => RecoveryOutcome::HealthyConfirmed,
+                _ => RecoveryOutcome::InterruptedBeforeCommit,
+            },
+        },
     };
     Ok(RecoveryReport {
         outcome,

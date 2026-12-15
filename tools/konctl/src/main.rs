@@ -26,7 +26,7 @@ fn print_help() {
            konctl check-write --profile <ro|diag|phase1|phase2> --area <user|boot0|boot1|rpmb> --lba <start> --count <sectors>\n  \
            konctl verify-backup <manifest.tsv> --dir <backup_dir>\n  \
            konctl verify-image <image_file> --sha256 <hex> --kind <rootfs|boot> --max-bytes <n>\n  \
-           konctl preflight-check --cmdline <str> --root-fstype <str> --ro-guard <bool> --mmc-ro <bool> --ram-boot <bool> --android-return <bool>\n  \
+           konctl preflight-check --cmdline <str> --root-fstype <str> --ro-guard <bool> --mmc-ro <bool> --ram-boot <bool> --android-return <bool> [--gpt-verified <bool>]\n  \
            konctl slot-sim <state_a> <state_b> <step|confirm|stage-a|stage-b|rollback>\n  \
            konctl verify-manifest <install-manifest.txt> [--gpt-main <bin>] [--gpt-backup <bin>]\n  \
            konctl plan-install --manifest <install-manifest.txt> [--image <file>] [--free-bytes <n>] [--gpt-main <bin>] [--gpt-backup <bin>] [--backup-manifest <tsv>] [--backup-dir <dir>]\n  \
@@ -93,6 +93,39 @@ fn file_backend(args: &[String], free_bytes: u64) -> Result<FileBackend, String>
     let target = arg_val(args, "--target").ok_or("missing --target <dir>")?;
     // FileBackend rejects /dev and mmcblk paths itself.
     FileBackend::new(PathBuf::from(target), free_bytes).map_err(|e| e.to_string())
+}
+
+/// Atomic file replacement for `slot-sim` (same discipline as the install
+/// backend's atomic write): temp sibling + fsync(file) + rename +
+/// fsync(parent). Rename replaces a destination symlink itself rather than
+/// following it, and block-device-looking paths are refused outright.
+fn atomic_write_file(path: &str, data: &[u8]) -> Result<(), String> {
+    use std::io::Write;
+    let p = Path::new(path);
+    if p.starts_with("/dev")
+        || p.components()
+            .any(|c| c.as_os_str().to_string_lossy().contains("mmcblk"))
+    {
+        return Err(format!("refusing block-device path '{path}'"));
+    }
+    let tmp = p.with_extension("slot-sim.tmp");
+    {
+        let mut f = fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(&tmp)
+            .map_err(|e| e.to_string())?;
+        f.write_all(data).map_err(|e| e.to_string())?;
+        f.sync_all().map_err(|e| e.to_string())?;
+    }
+    fs::rename(&tmp, p).map_err(|e| e.to_string())?;
+    if let Some(parent) = p.parent().filter(|parent| !parent.as_os_str().is_empty()) {
+        fs::File::open(parent)
+            .and_then(|d| d.sync_all())
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
 }
 
 fn describe_state(state: &SlotState) -> String {
@@ -219,7 +252,12 @@ fn run(args: &[String]) -> Result<(), String> {
                 booted_from_ram: parse_bool(
                     &arg_val(args, "--ram-boot").ok_or("missing --ram-boot")?,
                 )?,
-                gpt_verified: true,
+                // Not hard-coded: the operator states whether GPT CRCs were
+                // actually verified (e.g. via verify-gpt beforehand).
+                gpt_verified: match arg_val(args, "--gpt-verified") {
+                    Some(s) => parse_bool(&s)?,
+                    None => false,
+                },
                 stock_android_return_verified: parse_bool(
                     &arg_val(args, "--android-return").ok_or("missing --android-return")?,
                 )?,
@@ -249,7 +287,7 @@ fn run(args: &[String]) -> Result<(), String> {
                 _ => return Err(format!("unknown slot-sim op '{op}'")),
             };
             let target_file = if next.seq % 2 == 0 { path_b } else { path_a };
-            fs::write(target_file, next.serialize()).map_err(|e| e.to_string())?;
+            atomic_write_file(target_file, &next.serialize())?;
             println!(
                 "Updated {target_file}: seq={}, active={}, try_count={}, healthy={}",
                 next.seq,

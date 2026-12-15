@@ -71,7 +71,6 @@ fn manifest_text(overrides: &[(&str, &str)]) -> String {
 /// required to be a regular file with link count 1 (or created with
 /// `O_EXCL` after refusing any pre-existing final component).
 #[test]
-#[ignore = "INST-07: hardlinked final component is truncated through the install root"]
 #[cfg(unix)]
 fn hardlinked_final_component_must_be_refused() {
     let base = temp_dir("hardlink");
@@ -104,7 +103,6 @@ fn hardlinked_final_component_must_be_refused() {
 /// `4294967297` wraps to the valid `format_version=1` and `4294967344` wraps
 /// to a valid `partition_count=48`. Out-of-range values must be rejected.
 #[test]
-#[ignore = "INST-09: manifest u64->u32 narrowing wraps 2^32+1 to a valid format_version"]
 fn manifest_truncating_casts_must_be_rejected() {
     let text = manifest_text(&[("format_version", "4294967297")]);
     assert!(
@@ -127,7 +125,6 @@ fn manifest_truncating_casts_must_be_rejected() {
 /// complete, hash-verified off-host backup — the manifest must not be able
 /// to opt out.
 #[test]
-#[ignore = "INST-03: backup_required=false plans an install with no verified backup"]
 fn manifest_cannot_opt_out_of_backup_verification() {
     let text = manifest_text(&[("backup_required", "false")]);
     let manifest: InstallManifest = parse_install_manifest(&text).unwrap();
