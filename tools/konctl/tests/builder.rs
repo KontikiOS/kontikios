@@ -10,7 +10,10 @@ use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 fn temp_dir(tag: &str) -> PathBuf {
-    let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
     let p = std::env::temp_dir().join(format!("konctl_builder_{tag}_{nanos}"));
     fs::create_dir_all(&p).unwrap();
     p
@@ -45,8 +48,7 @@ fn run_builder(args: &[&str]) -> (bool, String) {
         .expect("failed to run build-rootfs.sh");
     (
         out.status.success(),
-        String::from_utf8_lossy(&out.stdout).to_string()
-            + &String::from_utf8_lossy(&out.stderr),
+        String::from_utf8_lossy(&out.stdout).to_string() + &String::from_utf8_lossy(&out.stderr),
     )
 }
 
@@ -122,7 +124,10 @@ fn builder_is_reproducible_and_manifest_plans() {
 
     // Reproducible manifest hygiene: no absolute paths, firmware-free.
     let rootfs_manifest = fs::read_to_string(out1.join("rootfs.manifest")).unwrap();
-    assert!(!rootfs_manifest.contains("/tmp/"), "manifest must not leak host paths");
+    assert!(
+        !rootfs_manifest.contains("/tmp/"),
+        "manifest must not leak host paths"
+    );
     assert!(!rootfs_manifest.contains("firmware"));
     let _ = fs::remove_dir_all(&base);
 }

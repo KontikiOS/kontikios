@@ -62,7 +62,8 @@ fn load_gpt(args: &[String]) -> Result<konctl::gpt::GptTable, String> {
                     None => None,
                 },
             };
-            parse_gpt(&primary, backup.as_deref(), KONTIKI2_TOTAL_SECTORS).map_err(|e| e.to_string())
+            parse_gpt(&primary, backup.as_deref(), KONTIKI2_TOTAL_SECTORS)
+                .map_err(|e| e.to_string())
         }
         None => Ok(kontiki2_reference_gpt()),
     }
@@ -123,8 +124,8 @@ fn run(args: &[String]) -> Result<(), String> {
                 Some(s) => s.parse::<u64>().map_err(|e| e.to_string())?,
                 None => KONTIKI2_TOTAL_SECTORS,
             };
-            let gpt = parse_gpt(&primary, backup.as_deref(), total_sectors)
-                .map_err(|e| e.to_string())?;
+            let gpt =
+                parse_gpt(&primary, backup.as_deref(), total_sectors).map_err(|e| e.to_string())?;
             verify_kontiki2_layout(&gpt).map_err(|e| e.to_string())?;
             println!(
                 "OK: Kon-Tiki 2 GPT verified ({} partitions, total_sectors={})",
@@ -211,9 +212,13 @@ fn run(args: &[String]) -> Result<(), String> {
             let state = RamPreflightState {
                 cmdline: arg_val(args, "--cmdline").ok_or("missing --cmdline")?,
                 root_fstype: arg_val(args, "--root-fstype").ok_or("missing --root-fstype")?,
-                ro_guard_active: parse_bool(&arg_val(args, "--ro-guard").ok_or("missing --ro-guard")?)?,
+                ro_guard_active: parse_bool(
+                    &arg_val(args, "--ro-guard").ok_or("missing --ro-guard")?,
+                )?,
                 mmcblk0_ro: parse_bool(&arg_val(args, "--mmc-ro").ok_or("missing --mmc-ro")?)?,
-                booted_from_ram: parse_bool(&arg_val(args, "--ram-boot").ok_or("missing --ram-boot")?)?,
+                booted_from_ram: parse_bool(
+                    &arg_val(args, "--ram-boot").ok_or("missing --ram-boot")?,
+                )?,
                 gpt_verified: true,
                 stock_android_return_verified: parse_bool(
                     &arg_val(args, "--android-return").ok_or("missing --android-return")?,
@@ -245,8 +250,13 @@ fn run(args: &[String]) -> Result<(), String> {
             };
             let target_file = if next.seq % 2 == 0 { path_b } else { path_a };
             fs::write(target_file, next.serialize()).map_err(|e| e.to_string())?;
-            println!("Updated {target_file}: seq={}, active={}, try_count={}, healthy={}",
-                     next.seq, next.active_slot.as_str(), next.try_count, next.active_healthy);
+            println!(
+                "Updated {target_file}: seq={}, active={}, try_count={}, healthy={}",
+                next.seq,
+                next.active_slot.as_str(),
+                next.try_count,
+                next.active_healthy
+            );
             Ok(())
         }
         "verify-manifest" => {
@@ -323,7 +333,9 @@ fn run(args: &[String]) -> Result<(), String> {
             let r = recover(&mut backend).map_err(|e| e.to_string())?;
             let outcome = match r.outcome {
                 RecoveryOutcome::Fresh => "fresh (no install state)",
-                RecoveryOutcome::InterruptedBeforeCommit => "interrupted before commit (previous healthy slot kept)",
+                RecoveryOutcome::InterruptedBeforeCommit => {
+                    "interrupted before commit (previous healthy slot kept)"
+                }
                 RecoveryOutcome::PendingBoot => "pending boot (try_count left for the boot path)",
                 RecoveryOutcome::HealthyConfirmed => "healthy confirmed slot",
             };
@@ -336,7 +348,11 @@ fn run(args: &[String]) -> Result<(), String> {
         "install-boot-once" => {
             let mut backend = file_backend(args, u64::MAX)?;
             let (slot, state) = boot_once(&mut backend).map_err(|e| e.to_string())?;
-            println!("BOOT slot={} state: {}", slot.as_str(), describe_state(&state));
+            println!(
+                "BOOT slot={} state: {}",
+                slot.as_str(),
+                describe_state(&state)
+            );
             Ok(())
         }
         "install-confirm" => {

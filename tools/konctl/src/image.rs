@@ -31,10 +31,7 @@ pub fn verify_image_file(path: &Path, spec: &ImageSpec) -> Result<u64, KonctlErr
         )));
     }
     if spec.expected_sha256.len() != 64
-        || !spec
-            .expected_sha256
-            .chars()
-            .all(|c| c.is_ascii_hexdigit())
+        || !spec.expected_sha256.chars().all(|c| c.is_ascii_hexdigit())
     {
         return Err(KonctlError::ImageInvalid("invalid expected SHA-256".into()));
     }
@@ -59,8 +56,9 @@ pub fn verify_image_file(path: &Path, spec: &ImageSpec) -> Result<u64, KonctlErr
     if spec.kind == ImageKind::Stage1Boot {
         use std::io::{Read, Seek, SeekFrom};
         let mut magic = [0u8; 8];
-        file.read_exact(&mut magic)
-            .map_err(|e| KonctlError::ImageInvalid(format!("cannot read Android boot magic: {e}")))?;
+        file.read_exact(&mut magic).map_err(|e| {
+            KonctlError::ImageInvalid(format!("cannot read Android boot magic: {e}"))
+        })?;
         if &magic != b"ANDROID!" {
             return Err(KonctlError::ImageInvalid(
                 "Stage1Boot image missing 'ANDROID!' header magic".into(),

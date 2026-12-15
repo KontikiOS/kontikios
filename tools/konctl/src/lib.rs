@@ -432,11 +432,15 @@ mod tests {
         let zero_sha = "0".repeat(64);
         assert!(parse_manifest_tsv(&format!("../evil\t10\t{zero_sha}\n")).is_err());
         assert!(parse_manifest_tsv(&format!("/etc/passwd\t10\t{zero_sha}\n")).is_err());
-        assert!(parse_manifest_tsv(&format!("boot.img\t10\t{zero_sha}\nboot.img\t10\t{zero_sha}\n")).is_err());
+        assert!(parse_manifest_tsv(&format!(
+            "boot.img\t10\t{zero_sha}\nboot.img\t10\t{zero_sha}\n"
+        ))
+        .is_err());
         assert!(parse_manifest_tsv(&format!("RPMB_dump\t10\t{zero_sha}\n")).is_err());
 
         // 4. SlotState negative inputs (duplicate keys, trailing data, out-of-range try_count)
-        let dup_seq = "seq=1\nseq=2\nactive=A\nfallback=A\ntry_count=0\nhealthy=1\ncrc32=00000000\n";
+        let dup_seq =
+            "seq=1\nseq=2\nactive=A\nfallback=A\ntry_count=0\nhealthy=1\ncrc32=00000000\n";
         assert!(SlotState::parse(dup_seq.as_bytes()).is_err());
         let valid_raw = String::from_utf8(SlotState::initial_a().serialize()).unwrap();
         let trailing = format!("{valid_raw}extra=1\n");
@@ -470,7 +474,11 @@ mod tests {
                 b[idx_b] ^= (next_u64(&mut seed) & 0xff) as u8 | 1;
             }
             let _ = parse_gpt(&p, Some(&b), ref_gpt.total_sectors);
-            let _ = parse_gpt(&p[..(next_u64(&mut seed) as usize) % p.len()], None, next_u64(&mut seed));
+            let _ = parse_gpt(
+                &p[..(next_u64(&mut seed) as usize) % p.len()],
+                None,
+                next_u64(&mut seed),
+            );
 
             // Arbitrary byte/UTF-8 fuzzing on SlotState and TSV parsers
             let len = ((next_u64(&mut seed) % 256) + 1) as usize;

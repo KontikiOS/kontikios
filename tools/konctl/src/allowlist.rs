@@ -30,12 +30,49 @@ pub struct WriteRequest {
 
 /// Partitions that must NEVER be overwritten by any installer profile.
 pub const PROTECTED_PARTITIONS: &[&str] = &[
-    "xbl", "xblbak", "tz", "rpm", "hyp", "pmic", "fsg", "recovery", "vendor",
-    "keymaster", "cmnlib", "cmnlib64", "mdtpsecapp", "mdtp", "modem", "dsp",
-    "abl", "dip", "devinfo", "apdp", "msadp", "dpo", "splash", "limits",
-    "toolsfv", "logfs", "ddr", "sec", "bluetooth", "fsc", "ssd", "modemst1",
-    "modemst2", "persist", "misc", "keystore", "devcfg", "frp", "logdump",
-    "sti", "storsec", "vbmeta", "onyxconfig",
+    "xbl",
+    "xblbak",
+    "tz",
+    "rpm",
+    "hyp",
+    "pmic",
+    "fsg",
+    "recovery",
+    "vendor",
+    "keymaster",
+    "cmnlib",
+    "cmnlib64",
+    "mdtpsecapp",
+    "mdtp",
+    "modem",
+    "dsp",
+    "abl",
+    "dip",
+    "devinfo",
+    "apdp",
+    "msadp",
+    "dpo",
+    "splash",
+    "limits",
+    "toolsfv",
+    "logfs",
+    "ddr",
+    "sec",
+    "bluetooth",
+    "fsc",
+    "ssd",
+    "modemst1",
+    "modemst2",
+    "persist",
+    "misc",
+    "keystore",
+    "devcfg",
+    "frp",
+    "logdump",
+    "sti",
+    "storsec",
+    "vbmeta",
+    "onyxconfig",
 ];
 
 pub fn check_write_allowlist(
@@ -109,13 +146,13 @@ pub fn check_write_allowlist(
     };
 
     // Bounded diagnostic profile locks strictly to the verified 4 KiB window in rawdump.
-    if profile == WriteProfile::BoundedRawdumpDiag {
-        if req.start_lba != 10_354_688 || req.sector_count != 8 {
-            return Err(KonctlError::AllowlistDenied(format!(
-                "BoundedRawdumpDiag locked strictly to LBA 10354688..=10354695 (8 sectors), got {}..={}",
-                req.start_lba, end_lba
-            )));
-        }
+    if profile == WriteProfile::BoundedRawdumpDiag
+        && (req.start_lba != 10_354_688 || req.sector_count != 8)
+    {
+        return Err(KonctlError::AllowlistDenied(format!(
+            "BoundedRawdumpDiag locked strictly to LBA 10354688..=10354695 (8 sectors), got {}..={}",
+            req.start_lba, end_lba
+        )));
     }
 
     // Entire span must reside strictly within a single allowlisted partition (no cross-gap or cross-partition writes).

@@ -43,11 +43,19 @@ pub fn slot_image_name(slot: Slot) -> String {
 }
 
 pub fn state_path_for_seq(seq: u64) -> &'static str {
-    if seq % 2 == 0 { STATE_B_FILE } else { STATE_A_FILE }
+    if seq.is_multiple_of(2) {
+        STATE_B_FILE
+    } else {
+        STATE_A_FILE
+    }
 }
 
 fn journal_path_for_seq(seq: u64) -> &'static str {
-    if seq % 2 == 0 { JOURNAL_B_FILE } else { JOURNAL_A_FILE }
+    if seq.is_multiple_of(2) {
+        JOURNAL_B_FILE
+    } else {
+        JOURNAL_A_FILE
+    }
 }
 
 /// A relative path that cannot escape its root: no absolute prefix, no
@@ -149,7 +157,9 @@ fn parse_manfid(s: &str) -> Result<u32, KonctlError> {
 fn parse_kernel_pair(s: &str, key: &str) -> Result<(u32, u32), KonctlError> {
     let parts: Vec<&str> = s.split('.').collect();
     if parts.len() < 2 || parts.len() > 3 {
-        return Err(install_err(format!("{key} '{s}' is not major.minor[.patch]")));
+        return Err(install_err(format!(
+            "{key} '{s}' is not major.minor[.patch]"
+        )));
     }
     let mut nums = [0u32; 3];
     for (i, p) in parts.iter().enumerate() {
@@ -167,9 +177,9 @@ pub fn parse_install_manifest(text: &str) -> Result<InstallManifest, KonctlError
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
-        let (key, value) = line
-            .split_once('=')
-            .ok_or_else(|| install_err(format!("manifest line {}: expected key=value", lineno + 1)))?;
+        let (key, value) = line.split_once('=').ok_or_else(|| {
+            install_err(format!("manifest line {}: expected key=value", lineno + 1))
+        })?;
         let key = key.trim();
         let value = value.trim();
         if !MANIFEST_KEYS.contains(&key) {
@@ -230,7 +240,11 @@ pub fn parse_install_manifest(text: &str) -> Result<InstallManifest, KonctlError
         target_slot: match map["target_slot"] {
             "A" => Slot::A,
             "B" => Slot::B,
-            other => return Err(install_err(format!("target_slot must be A or B, got '{other}'"))),
+            other => {
+                return Err(install_err(format!(
+                    "target_slot must be A or B, got '{other}'"
+                )))
+            }
         },
         image_rel_path: get("image_rel_path"),
         image_sha256,
@@ -389,7 +403,10 @@ impl InstallPlan {
             "target_partition={} start_lba={} sectors_needed={}\n",
             self.target_partition, self.start_lba, self.sectors_needed
         ));
-        out.push_str(&format!("image_bytes={} image_sha256={}\n", self.image_bytes, self.image_sha256));
+        out.push_str(&format!(
+            "image_bytes={} image_sha256={}\n",
+            self.image_bytes, self.image_sha256
+        ));
         out.push_str(&format!("min_free_bytes={}\n", self.min_free_bytes));
         if self.space_check_skipped {
             out.push_str("WARNING: free-space check skipped (no free_bytes supplied)\n");
@@ -417,7 +434,10 @@ pub fn ceil_sectors(bytes: u64, sector_size: u64) -> Result<u64, KonctlError> {
     }
 }
 
-pub fn plan_install(manifest: &InstallManifest, input: &PlanInput<'_>) -> Result<InstallPlan, KonctlError> {
+pub fn plan_install(
+    manifest: &InstallManifest,
+    input: &PlanInput<'_>,
+) -> Result<InstallPlan, KonctlError> {
     manifest.validate_against(input.gpt)?;
     let gpt = input.gpt;
     let part = gpt.find(&manifest.target_partition).unwrap();
@@ -492,8 +512,14 @@ pub fn plan_install(manifest: &InstallManifest, input: &PlanInput<'_>) -> Result
 
     let dest = slot_image_name(manifest.target_slot);
     let steps = vec![
-        format!("verify manifest/device/GPT geometry (tx {})", manifest.transaction_id),
-        format!("write '{}' to inactive slot image '{dest}' (temp file, fsync)", manifest.image_rel_path),
+        format!(
+            "verify manifest/device/GPT geometry (tx {})",
+            manifest.transaction_id
+        ),
+        format!(
+            "write '{}' to inactive slot image '{dest}' (temp file, fsync)",
+            manifest.image_rel_path
+        ),
         "read back and SHA-256-verify the written slot image".into(),
         format!("atomically rename temp image to '{dest}' (fsync file + directory)"),
         format!(
@@ -599,7 +625,9 @@ impl TxRecord {
         let mut payload_lines = String::new();
         for line in text.lines() {
             if crc_hex.is_some() {
-                return Err(KonctlError::StateError("trailing journal data after crc32".into()));
+                return Err(KonctlError::StateError(
+                    "trailing journal data after crc32".into(),
+                ));
             }
             if let Some(v) = line.strip_prefix("crc32=") {
                 crc_hex = Some(v.to_string());
@@ -608,22 +636,42 @@ impl TxRecord {
             payload_lines.push_str(line);
             payload_lines.push('\n');
             if let Some(v) = line.strip_prefix("seq=") {
-                if seq.is_some() { return Err(KonctlError::StateError("duplicate journal seq".into())); }
+                if seq.is_some() {
+                    return Err(KonctlError::StateError("duplicate journal seq".into()));
+                }
                 seq = v.parse::<u64>().ok();
             } else if let Some(v) = line.strip_prefix("tx_id=") {
-                if tx_id.is_some() { return Err(KonctlError::StateError("duplicate journal tx_id".into())); }
+                if tx_id.is_some() {
+                    return Err(KonctlError::StateError("duplicate journal tx_id".into()));
+                }
                 tx_id = v.parse::<u64>().ok();
             } else if let Some(v) = line.strip_prefix("phase=") {
-                if phase.is_some() { return Err(KonctlError::StateError("duplicate journal phase".into())); }
+                if phase.is_some() {
+                    return Err(KonctlError::StateError("duplicate journal phase".into()));
+                }
                 phase = TxPhase::parse(v);
             } else if let Some(v) = line.strip_prefix("target_slot=") {
-                if target_slot.is_some() { return Err(KonctlError::StateError("duplicate journal target_slot".into())); }
-                target_slot = match v { "A" => Some(Slot::A), "B" => Some(Slot::B), _ => None };
+                if target_slot.is_some() {
+                    return Err(KonctlError::StateError(
+                        "duplicate journal target_slot".into(),
+                    ));
+                }
+                target_slot = match v {
+                    "A" => Some(Slot::A),
+                    "B" => Some(Slot::B),
+                    _ => None,
+                };
             } else if let Some(v) = line.strip_prefix("image_sha256=") {
-                if image_sha256.is_some() { return Err(KonctlError::StateError("duplicate journal image_sha256".into())); }
+                if image_sha256.is_some() {
+                    return Err(KonctlError::StateError(
+                        "duplicate journal image_sha256".into(),
+                    ));
+                }
                 image_sha256 = Some(v.to_string());
             } else {
-                return Err(KonctlError::StateError(format!("unexpected journal line '{line}'")));
+                return Err(KonctlError::StateError(format!(
+                    "unexpected journal line '{line}'"
+                )));
             }
         }
         let expected = crc_hex
@@ -635,8 +683,10 @@ impl TxRecord {
         Ok(Self {
             seq: seq.ok_or_else(|| KonctlError::StateError("missing journal seq".into()))?,
             tx_id: tx_id.ok_or_else(|| KonctlError::StateError("missing journal tx_id".into()))?,
-            phase: phase.ok_or_else(|| KonctlError::StateError("missing/invalid journal phase".into()))?,
-            target_slot: target_slot.ok_or_else(|| KonctlError::StateError("missing journal target_slot".into()))?,
+            phase: phase
+                .ok_or_else(|| KonctlError::StateError("missing/invalid journal phase".into()))?,
+            target_slot: target_slot
+                .ok_or_else(|| KonctlError::StateError("missing journal target_slot".into()))?,
             image_sha256: image_sha256
                 .ok_or_else(|| KonctlError::StateError("missing journal image_sha256".into()))?,
         })
@@ -649,7 +699,12 @@ impl TxRecord {
 
 pub trait TargetBackend {
     fn free_bytes(&self) -> u64;
-    fn write_image(&mut self, rel: &str, src: &Path, fail_after: Option<u64>) -> Result<u64, KonctlError>;
+    fn write_image(
+        &mut self,
+        rel: &str,
+        src: &Path,
+        fail_after: Option<u64>,
+    ) -> Result<u64, KonctlError>;
     fn read_rel(&self, rel: &str) -> Option<Vec<u8>>;
     fn hash_rel(&self, rel: &str) -> Result<String, KonctlError>;
     fn atomic_write(&mut self, rel: &str, data: &[u8]) -> Result<(), KonctlError>;
@@ -692,7 +747,8 @@ impl FileBackend {
     }
 
     fn fsync_dir(&self) -> Result<(), KonctlError> {
-        let dir = fs::File::open(&self.root).map_err(|e| io_err("opening target dir for fsync", e))?;
+        let dir =
+            fs::File::open(&self.root).map_err(|e| io_err("opening target dir for fsync", e))?;
         dir.sync_all().map_err(|e| io_err("fsync target dir", e))
     }
 }
@@ -702,14 +758,22 @@ impl TargetBackend for FileBackend {
         self.free_bytes
     }
 
-    fn write_image(&mut self, rel: &str, src: &Path, fail_after: Option<u64>) -> Result<u64, KonctlError> {
+    fn write_image(
+        &mut self,
+        rel: &str,
+        src: &Path,
+        fail_after: Option<u64>,
+    ) -> Result<u64, KonctlError> {
         let dst = self.join(rel)?;
         let mut input = fs::File::open(src).map_err(|e| io_err("opening source image", e))?;
-        let mut output = fs::File::create(&dst).map_err(|e| io_err("creating image temp file", e))?;
+        let mut output =
+            fs::File::create(&dst).map_err(|e| io_err("creating image temp file", e))?;
         let mut buf = [0u8; 65536];
         let mut written: u64 = 0;
         loop {
-            let n = input.read(&mut buf).map_err(|e| io_err("reading source image", e))?;
+            let n = input
+                .read(&mut buf)
+                .map_err(|e| io_err("reading source image", e))?;
             if n == 0 {
                 break;
             }
@@ -718,7 +782,9 @@ impl TargetBackend for FileBackend {
                 if written + n as u64 > limit {
                     let allowed = limit.saturating_sub(written) as usize;
                     if allowed > 0 {
-                        output.write_all(&chunk[..allowed]).map_err(|e| io_err("writing image", e))?;
+                        output
+                            .write_all(&chunk[..allowed])
+                            .map_err(|e| io_err("writing image", e))?;
                         written += allowed as u64;
                     }
                     return Err(install_err(format!(
@@ -726,10 +792,14 @@ impl TargetBackend for FileBackend {
                     )));
                 }
             }
-            output.write_all(chunk).map_err(|e| io_err("writing image", e))?;
+            output
+                .write_all(chunk)
+                .map_err(|e| io_err("writing image", e))?;
             written += n as u64;
         }
-        output.sync_all().map_err(|e| io_err("fsync image file", e))?;
+        output
+            .sync_all()
+            .map_err(|e| io_err("fsync image file", e))?;
         Ok(written)
     }
 
@@ -748,8 +818,10 @@ impl TargetBackend for FileBackend {
         let dst = self.join(rel)?;
         let tmp = dst.with_extension("bin.tmp");
         {
-            let mut f = fs::File::create(&tmp).map_err(|e| io_err("creating atomic-write temp", e))?;
-            f.write_all(data).map_err(|e| io_err("writing atomic temp", e))?;
+            let mut f =
+                fs::File::create(&tmp).map_err(|e| io_err("creating atomic-write temp", e))?;
+            f.write_all(data)
+                .map_err(|e| io_err("writing atomic temp", e))?;
             f.sync_all().map_err(|e| io_err("fsync atomic temp", e))?;
         }
         fs::rename(&tmp, &dst).map_err(|e| io_err("renaming atomic temp", e))?;
@@ -794,13 +866,20 @@ pub struct FakeBackend {
 
 impl FakeBackend {
     pub fn new(capacity: u64) -> Self {
-        Self { files: HashMap::new(), capacity }
+        Self {
+            files: HashMap::new(),
+            capacity,
+        }
     }
     fn used(&self) -> u64 {
         self.files.values().map(|v| v.len() as u64).sum()
     }
     fn check_capacity(&self, incoming: u64) -> Result<(), KonctlError> {
-        if self.used().checked_add(incoming).map_or(true, |t| t > self.capacity) {
+        if self
+            .used()
+            .checked_add(incoming)
+            .is_none_or(|t| t > self.capacity)
+        {
             return Err(install_err(format!(
                 "fake backend capacity {} exhausted (used {}, incoming {})",
                 self.capacity,
@@ -817,7 +896,12 @@ impl TargetBackend for FakeBackend {
         self.capacity.saturating_sub(self.used())
     }
 
-    fn write_image(&mut self, rel: &str, src: &Path, fail_after: Option<u64>) -> Result<u64, KonctlError> {
+    fn write_image(
+        &mut self,
+        rel: &str,
+        src: &Path,
+        fail_after: Option<u64>,
+    ) -> Result<u64, KonctlError> {
         validate_rel_path(rel)?;
         let mut data = fs::read(src).map_err(|e| io_err("reading source image", e))?;
         if let Some(limit) = fail_after {
@@ -917,12 +1001,19 @@ fn read_state<B: TargetBackend>(backend: &B) -> Result<Option<SlotState>, Konctl
     if a.is_none() && b.is_none() {
         return Ok(None);
     }
-    Ok(Some(SlotState::select_newest_valid(a.as_deref(), b.as_deref())?))
+    Ok(Some(SlotState::select_newest_valid(
+        a.as_deref(),
+        b.as_deref(),
+    )?))
 }
 
 fn read_journal<B: TargetBackend>(backend: &B) -> Option<TxRecord> {
-    let a = backend.read_rel(JOURNAL_A_FILE).and_then(|r| TxRecord::parse(&r).ok());
-    let b = backend.read_rel(JOURNAL_B_FILE).and_then(|r| TxRecord::parse(&r).ok());
+    let a = backend
+        .read_rel(JOURNAL_A_FILE)
+        .and_then(|r| TxRecord::parse(&r).ok());
+    let b = backend
+        .read_rel(JOURNAL_B_FILE)
+        .and_then(|r| TxRecord::parse(&r).ok());
     match (a, b) {
         (Some(x), Some(y)) => Some(if y.seq > x.seq { y } else { x }),
         (Some(x), None) => Some(x),
@@ -939,10 +1030,17 @@ fn write_journal<B: TargetBackend>(
     target_slot: Slot,
     image_sha256: &str,
 ) -> Result<u64, KonctlError> {
-    let seq = prev.map(|s| s.checked_add(1)).unwrap_or(Some(1)).ok_or_else(|| {
-        KonctlError::StateError("journal seq overflow".into())
-    })?;
-    let rec = TxRecord { seq, tx_id, phase, target_slot, image_sha256: image_sha256.to_string() };
+    let seq = prev
+        .map(|s| s.checked_add(1))
+        .unwrap_or(Some(1))
+        .ok_or_else(|| KonctlError::StateError("journal seq overflow".into()))?;
+    let rec = TxRecord {
+        seq,
+        tx_id,
+        phase,
+        target_slot,
+        image_sha256: image_sha256.to_string(),
+    };
     backend.atomic_write(journal_path_for_seq(seq), &rec.serialize())?;
     Ok(seq)
 }
@@ -988,7 +1086,14 @@ pub fn run_install<B: TargetBackend>(
     let target = manifest.target_slot;
     let mut jseq = read_journal(backend).map(|r| r.seq);
     let mut journal = |b: &mut B, phase: TxPhase| -> Result<(), KonctlError> {
-        jseq = Some(write_journal(b, jseq, tx, phase, target, &manifest.image_sha256)?);
+        jseq = Some(write_journal(
+            b,
+            jseq,
+            tx,
+            phase,
+            target,
+            &manifest.image_sha256,
+        )?);
         Ok(())
     };
 
@@ -1046,7 +1151,11 @@ pub fn run_install<B: TargetBackend>(
             "injected fault: power loss after state staged, before first boot (slot pending, try_count=3)",
         ));
     }
-    Ok(InstallReport { plan, staged_state: staged, phase: TxPhase::StateStaged })
+    Ok(InstallReport {
+        plan,
+        staged_state: staged,
+        phase: TxPhase::StateStaged,
+    })
 }
 
 /// One initramfs-style boot decision, persisted atomically. Returns the slot
@@ -1066,9 +1175,16 @@ pub fn boot_once<B: TargetBackend>(backend: &mut B) -> Result<(Slot, SlotState),
             backend,
             prev_journal.as_ref().map(|r| r.seq),
             prev_journal.as_ref().map(|r| r.tx_id).unwrap_or(0),
-            if rolled_back { TxPhase::RolledBack } else { TxPhase::Booted },
+            if rolled_back {
+                TxPhase::RolledBack
+            } else {
+                TxPhase::Booted
+            },
             next.active_slot,
-            prev_journal.as_ref().map(|r| r.image_sha256.as_str()).unwrap_or(""),
+            prev_journal
+                .as_ref()
+                .map(|r| r.image_sha256.as_str())
+                .unwrap_or(""),
         );
     }
     Ok((slot, next))
@@ -1159,7 +1275,11 @@ pub fn recover<B: TargetBackend>(backend: &mut B) -> Result<RecoveryReport, Konc
         outcome,
         active_slot: state.as_ref().map(|s| s.active_slot),
         pending_try_count: state.as_ref().and_then(|s| {
-            if s.active_healthy { None } else { Some(s.try_count) }
+            if s.active_healthy {
+                None
+            } else {
+                Some(s.try_count)
+            }
         }),
         cleaned,
     })
@@ -1173,7 +1293,10 @@ mod tests {
     use std::time::{SystemTime, UNIX_EPOCH};
 
     fn temp_dir(tag: &str) -> PathBuf {
-        let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
         let p = std::env::temp_dir().join(format!("konctl_install_{tag}_{nanos}"));
         fs::create_dir_all(&p).unwrap();
         p
@@ -1232,8 +1355,10 @@ mod tests {
 
     fn seeded_fake(capacity: u64) -> FakeBackend {
         let mut b = FakeBackend::new(capacity);
-        b.atomic_write(STATE_A_FILE, &SlotState::initial_a().serialize()).unwrap();
-        b.atomic_write(&slot_image_name(Slot::A), b"stock-slot-a").unwrap();
+        b.atomic_write(STATE_A_FILE, &SlotState::initial_a().serialize())
+            .unwrap();
+        b.atomic_write(&slot_image_name(Slot::A), b"stock-slot-a")
+            .unwrap();
         b
     }
 
@@ -1268,19 +1393,71 @@ mod tests {
         let gpt = kontiki2_reference_gpt();
         let mut wrong = m.clone();
         wrong.device = "Kon_Tiki1".into();
-        assert!(matches!(plan_install(&wrong, &PlanInput { gpt: &gpt, free_bytes: None, backup_entries: None, backup_dir: None, image_path: None }), Err(KonctlError::IdentityMismatch(_))));
+        assert!(matches!(
+            plan_install(
+                &wrong,
+                &PlanInput {
+                    gpt: &gpt,
+                    free_bytes: None,
+                    backup_entries: None,
+                    backup_dir: None,
+                    image_path: None
+                }
+            ),
+            Err(KonctlError::IdentityMismatch(_))
+        ));
         let mut wrong_emmc = m.clone();
         wrong_emmc.emmc_name = "OTHER".into();
-        assert!(plan_install(&wrong_emmc, &PlanInput { gpt: &gpt, free_bytes: None, backup_entries: None, backup_dir: None, image_path: None }).is_err());
+        assert!(plan_install(
+            &wrong_emmc,
+            &PlanInput {
+                gpt: &gpt,
+                free_bytes: None,
+                backup_entries: None,
+                backup_dir: None,
+                image_path: None
+            }
+        )
+        .is_err());
         let mut wrong_target = m.clone();
         wrong_target.target_partition = "system".into();
-        assert!(plan_install(&wrong_target, &PlanInput { gpt: &gpt, free_bytes: None, backup_entries: None, backup_dir: None, image_path: None }).is_err());
+        assert!(plan_install(
+            &wrong_target,
+            &PlanInput {
+                gpt: &gpt,
+                free_bytes: None,
+                backup_entries: None,
+                backup_dir: None,
+                image_path: None
+            }
+        )
+        .is_err());
         let mut wrong_geom = m.clone();
         wrong_geom.target_start_lba += 512;
-        assert!(plan_install(&wrong_geom, &PlanInput { gpt: &gpt, free_bytes: None, backup_entries: None, backup_dir: None, image_path: None }).is_err());
+        assert!(plan_install(
+            &wrong_geom,
+            &PlanInput {
+                gpt: &gpt,
+                free_bytes: None,
+                backup_entries: None,
+                backup_dir: None,
+                image_path: None
+            }
+        )
+        .is_err());
         let mut old_kernel = m.clone();
         old_kernel.kernel_major = 5;
-        assert!(plan_install(&old_kernel, &PlanInput { gpt: &gpt, free_bytes: None, backup_entries: None, backup_dir: None, image_path: None }).is_err());
+        assert!(plan_install(
+            &old_kernel,
+            &PlanInput {
+                gpt: &gpt,
+                free_bytes: None,
+                backup_entries: None,
+                backup_dir: None,
+                image_path: None
+            }
+        )
+        .is_err());
 
         // Parser level: duplicate/unknown keys, bad sha, traversal, overflow numbers.
         let sha = "a".repeat(64);
@@ -1290,37 +1467,112 @@ mod tests {
         assert!(parse_install_manifest(&manifest_text(10, "xyz")).is_err());
         assert!(parse_install_manifest(&base.replace("rootfs.tar", "../evil.tar")).is_err());
         assert!(parse_install_manifest(&base.replace("rootfs.tar", "/abs.tar")).is_err());
-        assert!(parse_install_manifest(&base.replace("image_bytes=10", "image_bytes=99999999999999999999999")).is_err());
-        assert!(parse_install_manifest(&base.replace("image_bytes=10", "image_bytes=u64max")).is_err());
+        assert!(parse_install_manifest(
+            &base.replace("image_bytes=10", "image_bytes=99999999999999999999999")
+        )
+        .is_err());
+        assert!(
+            parse_install_manifest(&base.replace("image_bytes=10", "image_bytes=u64max")).is_err()
+        );
     }
 
     #[test]
     fn planner_space_backup_hash_and_gpt_gates() {
-        let (m, img, payload) = valid_manifest();
+        let (m, _img, payload) = valid_manifest();
         let gpt = kontiki2_reference_gpt();
         let entries = backup_entries_ok();
         let none: Option<&[BackupEntry]> = None;
         // Insufficient space: image + min_free must fit.
-        assert!(plan_install(&m, &PlanInput { gpt: &gpt, free_bytes: Some(payload.len() as u64 + 999), backup_entries: Some(&entries), backup_dir: None, image_path: None }).is_err());
+        assert!(plan_install(
+            &m,
+            &PlanInput {
+                gpt: &gpt,
+                free_bytes: Some(payload.len() as u64 + 999),
+                backup_entries: Some(&entries),
+                backup_dir: None,
+                image_path: None
+            }
+        )
+        .is_err());
         // Backup required but missing / incomplete.
-        assert!(plan_install(&m, &PlanInput { gpt: &gpt, free_bytes: None, backup_entries: none, backup_dir: None, image_path: None }).is_err());
-        assert!(plan_install(&m, &PlanInput { gpt: &gpt, free_bytes: None, backup_entries: Some(&entries[1..]), backup_dir: None, image_path: None }).is_err());
+        assert!(plan_install(
+            &m,
+            &PlanInput {
+                gpt: &gpt,
+                free_bytes: None,
+                backup_entries: none,
+                backup_dir: None,
+                image_path: None
+            }
+        )
+        .is_err());
+        assert!(plan_install(
+            &m,
+            &PlanInput {
+                gpt: &gpt,
+                free_bytes: None,
+                backup_entries: Some(&entries[1..]),
+                backup_dir: None,
+                image_path: None
+            }
+        )
+        .is_err());
         // Corrupted source image (hash mismatch at plan time).
         let dir = temp_dir("corrupt");
         let bad = dir.join("bad.tar");
         fs::write(&bad, b"tampered").unwrap();
-        assert!(plan_install(&m, &PlanInput { gpt: &gpt, free_bytes: None, backup_entries: Some(&entries), backup_dir: None, image_path: Some(&bad) }).is_err());
+        assert!(plan_install(
+            &m,
+            &PlanInput {
+                gpt: &gpt,
+                free_bytes: None,
+                backup_entries: Some(&entries),
+                backup_dir: None,
+                image_path: Some(&bad)
+            }
+        )
+        .is_err());
         // Invalid GPT (renamed partition breaks the reference layout).
         let mut fake_gpt = kontiki2_reference_gpt();
         fake_gpt.partitions[47].name = "userdata2".into();
-        assert!(plan_install(&m, &PlanInput { gpt: &fake_gpt, free_bytes: None, backup_entries: Some(&entries), backup_dir: None, image_path: None }).is_err());
+        assert!(plan_install(
+            &m,
+            &PlanInput {
+                gpt: &fake_gpt,
+                free_bytes: None,
+                backup_entries: Some(&entries),
+                backup_dir: None,
+                image_path: None
+            }
+        )
+        .is_err());
         // Arithmetic overflow in manifest byte counts.
         let mut huge = m.clone();
         huge.image_bytes = u64::MAX;
-        assert!(plan_install(&huge, &PlanInput { gpt: &gpt, free_bytes: Some(u64::MAX), backup_entries: Some(&entries), backup_dir: None, image_path: None }).is_err());
+        assert!(plan_install(
+            &huge,
+            &PlanInput {
+                gpt: &gpt,
+                free_bytes: Some(u64::MAX),
+                backup_entries: Some(&entries),
+                backup_dir: None,
+                image_path: None
+            }
+        )
+        .is_err());
         let mut overflow_free = m.clone();
         overflow_free.min_free_bytes = u64::MAX;
-        assert!(plan_install(&overflow_free, &PlanInput { gpt: &gpt, free_bytes: Some(u64::MAX), backup_entries: Some(&entries), backup_dir: None, image_path: None }).is_err());
+        assert!(plan_install(
+            &overflow_free,
+            &PlanInput {
+                gpt: &gpt,
+                free_bytes: Some(u64::MAX),
+                backup_entries: Some(&entries),
+                backup_dir: None,
+                image_path: None
+            }
+        )
+        .is_err());
     }
 
     #[test]
@@ -1331,7 +1583,16 @@ mod tests {
         let dir = temp_dir("filefull");
         let mut backend = FileBackend::new(dir.join("target"), 1 << 30).unwrap();
 
-        let report = run_install(&mut backend, &m, &gpt, &img, Some(&entries), None, FaultPoint::None).unwrap();
+        let report = run_install(
+            &mut backend,
+            &m,
+            &gpt,
+            &img,
+            Some(&entries),
+            None,
+            FaultPoint::None,
+        )
+        .unwrap();
         assert_eq!(report.phase, TxPhase::StateStaged);
         assert_eq!(report.staged_state.active_slot, Slot::B);
         assert!(!report.staged_state.active_healthy);
@@ -1348,7 +1609,16 @@ mod tests {
         let mut m2 = m.clone();
         m2.target_slot = Slot::A;
         m2.transaction_id = 43;
-        let report2 = run_install(&mut backend, &m2, &gpt, &img, Some(&entries), None, FaultPoint::None).unwrap();
+        let report2 = run_install(
+            &mut backend,
+            &m2,
+            &gpt,
+            &img,
+            Some(&entries),
+            None,
+            FaultPoint::None,
+        )
+        .unwrap();
         assert_eq!(report2.staged_state.active_slot, Slot::A);
         assert_eq!(report2.staged_state.fallback_slot, Slot::B);
         let _ = fs::remove_dir_all(&dir);
@@ -1360,7 +1630,16 @@ mod tests {
         let gpt = kontiki2_reference_gpt();
         let entries = backup_entries_ok();
         let mut backend = seeded_fake(1 << 30);
-        run_install(&mut backend, &m, &gpt, &img, Some(&entries), None, FaultPoint::None).unwrap();
+        run_install(
+            &mut backend,
+            &m,
+            &gpt,
+            &img,
+            Some(&entries),
+            None,
+            FaultPoint::None,
+        )
+        .unwrap();
 
         // Three pending boots fail (no health-confirm), fourth falls back.
         assert_eq!(boot_once(&mut backend).unwrap().0, Slot::B);
@@ -1395,7 +1674,11 @@ mod tests {
 
             // Invariant: a valid A/B state always survives, and slot A (the
             // previously healthy image) is byte-identical.
-            assert_eq!(backend.read_rel("slot_a.img").unwrap(), b"stock-slot-a", "{fault:?}");
+            assert_eq!(
+                backend.read_rel("slot_a.img").unwrap(),
+                b"stock-slot-a",
+                "{fault:?}"
+            );
             let rec = recover(&mut backend).unwrap();
             assert!(
                 backend.list_rel().iter().all(|n| !n.contains(".img.tmp.")),
@@ -1415,7 +1698,11 @@ mod tests {
                     assert_eq!(after.outcome, RecoveryOutcome::HealthyConfirmed);
                 }
                 _ => {
-                    assert_eq!(rec.outcome, RecoveryOutcome::InterruptedBeforeCommit, "{fault:?}");
+                    assert_eq!(
+                        rec.outcome,
+                        RecoveryOutcome::InterruptedBeforeCommit,
+                        "{fault:?}"
+                    );
                     assert_eq!(rec.active_slot, Some(Slot::A), "{fault:?}");
                     let (slot, state) = boot_once(&mut backend).unwrap();
                     assert_eq!(slot, Slot::A);
@@ -1432,15 +1719,42 @@ mod tests {
         let entries = backup_entries_ok();
         m.target_slot = Slot::A; // seeded active healthy slot
         let mut backend = seeded_fake(1 << 30);
-        assert!(run_install(&mut backend, &m, &gpt, &img, Some(&entries), None, FaultPoint::None).is_err());
+        assert!(run_install(
+            &mut backend,
+            &m,
+            &gpt,
+            &img,
+            Some(&entries),
+            None,
+            FaultPoint::None
+        )
+        .is_err());
 
         // Pending (unconfirmed) active slot blocks staging a new update.
         let (m2, _i2, _p2) = valid_manifest();
         let mut pending = seeded_fake(1 << 30);
-        run_install(&mut pending, &m2, &gpt, &img, Some(&entries), None, FaultPoint::None).unwrap();
+        run_install(
+            &mut pending,
+            &m2,
+            &gpt,
+            &img,
+            Some(&entries),
+            None,
+            FaultPoint::None,
+        )
+        .unwrap();
         let mut m3 = m2.clone();
         m3.target_slot = Slot::A;
-        assert!(run_install(&mut pending, &m3, &gpt, &img, Some(&entries), None, FaultPoint::None).is_err());
+        assert!(run_install(
+            &mut pending,
+            &m3,
+            &gpt,
+            &img,
+            Some(&entries),
+            None,
+            FaultPoint::None
+        )
+        .is_err());
         assert_eq!(pending.read_rel("slot_a.img").unwrap(), b"stock-slot-a");
     }
 
@@ -1450,7 +1764,16 @@ mod tests {
         let gpt = kontiki2_reference_gpt();
         let entries = backup_entries_ok();
         let mut backend = seeded_fake(1 << 30);
-        run_install(&mut backend, &m, &gpt, &img, Some(&entries), None, FaultPoint::None).unwrap();
+        run_install(
+            &mut backend,
+            &m,
+            &gpt,
+            &img,
+            Some(&entries),
+            None,
+            FaultPoint::None,
+        )
+        .unwrap();
         // Corrupt whichever state file holds the newest (staged) seq.
         let a = backend.read_rel(STATE_A_FILE).unwrap();
         let b = backend.read_rel(STATE_B_FILE).unwrap();
@@ -1479,7 +1802,9 @@ mod tests {
         let mut backend = FileBackend::new(dir.join("target"), 1 << 20).unwrap();
         assert!(backend.atomic_write("../escape", b"x").is_err());
         assert!(backend.atomic_write("/abs", b"x").is_err());
-        assert!(backend.write_image("../escape.img", Path::new("x"), None).is_err());
+        assert!(backend
+            .write_image("../escape.img", Path::new("x"), None)
+            .is_err());
         let mut fake = FakeBackend::new(1 << 20);
         assert!(fake.atomic_write("../escape", b"x").is_err());
         let _ = fs::remove_dir_all(&dir);
@@ -1491,7 +1816,16 @@ mod tests {
         let gpt = kontiki2_reference_gpt();
         let entries = backup_entries_ok();
         let mut backend = seeded_fake(1 << 30);
-        run_install(&mut backend, &m, &gpt, &img, Some(&entries), None, FaultPoint::None).unwrap();
+        run_install(
+            &mut backend,
+            &m,
+            &gpt,
+            &img,
+            Some(&entries),
+            None,
+            FaultPoint::None,
+        )
+        .unwrap();
         let rolled = manual_rollback(&mut backend).unwrap();
         assert_eq!(rolled.active_slot, Slot::A);
         assert!(rolled.active_healthy);

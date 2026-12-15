@@ -25,7 +25,10 @@ pub const REQUIRED_BACKUP_FILES: &[(&str, u64)] = &[
     ("vbmeta.img", 64 * 1024),
     ("boot0.bin", KONTIKI2_BOOT_HW_PART_BYTES),
     ("boot1.bin", KONTIKI2_BOOT_HW_PART_BYTES),
-    ("mmcblk0_user_area.raw", KONTIKI2_TOTAL_SECTORS * KONTIKI2_SECTOR_SIZE),
+    (
+        "mmcblk0_user_area.raw",
+        KONTIKI2_TOTAL_SECTORS * KONTIKI2_SECTOR_SIZE,
+    ),
 ];
 
 pub fn parse_manifest_tsv(text: &str) -> Result<Vec<BackupEntry>, KonctlError> {
@@ -52,9 +55,12 @@ pub fn parse_manifest_tsv(text: &str) -> Result<Vec<BackupEntry>, KonctlError> {
         }
         let rel = Path::new(name);
         if rel.is_absolute()
-            || rel
-                .components()
-                .any(|c| matches!(c, Component::ParentDir | Component::RootDir | Component::Prefix(_)))
+            || rel.components().any(|c| {
+                matches!(
+                    c,
+                    Component::ParentDir | Component::RootDir | Component::Prefix(_)
+                )
+            })
         {
             return Err(KonctlError::BackupInvalid(format!(
                 "manifest line {}: path traversal or absolute path '{name}' forbidden",
@@ -103,10 +109,8 @@ pub fn ensure_off_host_path(backup_dir: &Path) -> Result<(), KonctlError> {
 }
 
 pub fn verify_backup_completeness(entries: &[BackupEntry]) -> Result<(), KonctlError> {
-    let by_name: HashMap<&str, &BackupEntry> = entries
-        .iter()
-        .map(|e| (e.rel_path.as_str(), e))
-        .collect();
+    let by_name: HashMap<&str, &BackupEntry> =
+        entries.iter().map(|e| (e.rel_path.as_str(), e)).collect();
 
     for &(req_name, req_size) in REQUIRED_BACKUP_FILES {
         let entry = by_name.get(req_name).ok_or_else(|| {
@@ -122,7 +126,10 @@ pub fn verify_backup_completeness(entries: &[BackupEntry]) -> Result<(), KonctlE
     Ok(())
 }
 
-pub fn verify_backup_directory(backup_dir: &Path, entries: &[BackupEntry]) -> Result<(), KonctlError> {
+pub fn verify_backup_directory(
+    backup_dir: &Path,
+    entries: &[BackupEntry],
+) -> Result<(), KonctlError> {
     ensure_off_host_path(backup_dir)?;
     verify_backup_completeness(entries)?;
 

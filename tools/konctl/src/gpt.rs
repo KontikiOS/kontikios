@@ -59,7 +59,9 @@ pub fn parse_gpt(
 
     // Protective MBR signature at 510..512
     if primary_bytes[510] != 0x55 || primary_bytes[511] != 0xaa {
-        return Err(KonctlError::GptInvalid("missing PMBR 0x55AA signature".into()));
+        return Err(KonctlError::GptInvalid(
+            "missing PMBR 0x55AA signature".into(),
+        ));
     }
     if primary_bytes[450] != 0xee {
         return Err(KonctlError::GptInvalid(format!(
@@ -70,10 +72,12 @@ pub fn parse_gpt(
 
     let hdr = &primary_bytes[512..1024];
     if &hdr[0..8] != b"EFI PART" {
-        return Err(KonctlError::GptInvalid("missing 'EFI PART' signature".into()));
+        return Err(KonctlError::GptInvalid(
+            "missing 'EFI PART' signature".into(),
+        ));
     }
     let header_size = u32::from_le_bytes(hdr[12..16].try_into().unwrap()) as usize;
-    if header_size < 92 || header_size > 512 {
+    if !(92..=512).contains(&header_size) {
         return Err(KonctlError::GptInvalid(format!(
             "invalid GPT header size {header_size}"
         )));
@@ -97,7 +101,12 @@ pub fn parse_gpt(
     let entry_size = u32::from_le_bytes(hdr[84..88].try_into().unwrap()) as usize;
     let expected_ent_crc = u32::from_le_bytes(hdr[88..92].try_into().unwrap());
 
-    if current_lba != 1 || ent_lba != 2 || num_entries == 0 || entry_size < 128 || entry_size > 4096 || entry_size % 128 != 0 {
+    if current_lba != 1
+        || ent_lba != 2
+        || num_entries == 0
+        || !(128..=4096).contains(&entry_size)
+        || !entry_size.is_multiple_of(128)
+    {
         return Err(KonctlError::GptInvalid(
             "unexpected primary GPT header LBA, count, or entry size".into(),
         ));
@@ -109,7 +118,8 @@ pub fn parse_gpt(
             total_sectors - 1
         )));
     }
-    if first_usable_lba < 34 || last_usable_lba >= backup_lba || first_usable_lba > last_usable_lba {
+    if first_usable_lba < 34 || last_usable_lba >= backup_lba || first_usable_lba > last_usable_lba
+    {
         return Err(KonctlError::GptInvalid("invalid usable LBA bounds".into()));
     }
 
@@ -151,7 +161,7 @@ pub fn parse_gpt(
             )));
         }
         let mut u16_units = Vec::with_capacity(36);
-        for pair in e[56..128].chunks_exact(2) {
+        for pair in e[56..128].chunks(2) {
             let v = u16::from_le_bytes([pair[0], pair[1]]);
             if v == 0 {
                 break;
@@ -182,22 +192,30 @@ pub fn parse_gpt(
     if let Some(bak) = backup_bytes {
         let min_bak = 33 * 512;
         if bak.len() < min_bak {
-            return Err(KonctlError::GptInvalid("backup GPT buffer too short".into()));
+            return Err(KonctlError::GptInvalid(
+                "backup GPT buffer too short".into(),
+            ));
         }
         let bak_hdr_off = bak.len() - 512;
         let bhdr = &bak[bak_hdr_off..bak_hdr_off + 512];
         if &bhdr[0..8] != b"EFI PART" {
-            return Err(KonctlError::GptInvalid("backup GPT missing signature".into()));
+            return Err(KonctlError::GptInvalid(
+                "backup GPT missing signature".into(),
+            ));
         }
         let bh_sz = u32::from_le_bytes(bhdr[12..16].try_into().unwrap()) as usize;
-        if bh_sz < 92 || bh_sz > 512 {
-            return Err(KonctlError::GptInvalid("invalid backup GPT header size".into()));
+        if !(92..=512).contains(&bh_sz) {
+            return Err(KonctlError::GptInvalid(
+                "invalid backup GPT header size".into(),
+            ));
         }
         let exp_bh_crc = u32::from_le_bytes(bhdr[16..20].try_into().unwrap());
         let mut bh_copy = bhdr[..bh_sz].to_vec();
         bh_copy[16..20].fill(0);
         if crc32_ieee(&bh_copy) != exp_bh_crc {
-            return Err(KonctlError::GptInvalid("backup GPT header CRC mismatch".into()));
+            return Err(KonctlError::GptInvalid(
+                "backup GPT header CRC mismatch".into(),
+            ));
         }
         let b_ent_lba = u64::from_le_bytes(bhdr[72..80].try_into().unwrap());
         let b_cur_lba = u64::from_le_bytes(bhdr[24..32].try_into().unwrap());
@@ -237,7 +255,9 @@ pub fn parse_gpt(
             .checked_add(ent_bytes_len)
             .ok_or_else(|| KonctlError::GptInvalid("backup entry end overflow".into()))?;
         if b_end_off > bak_hdr_off {
-            return Err(KonctlError::GptInvalid("backup GPT entries truncated".into()));
+            return Err(KonctlError::GptInvalid(
+                "backup GPT entries truncated".into(),
+            ));
         }
         let b_ent_slice = &bak[b_start_off..b_start_off + ent_bytes_len];
         if b_ent_slice != ent_slice {
@@ -368,8 +388,8 @@ pub fn build_synthetic_gpt(gpt: &GptTable) -> (Vec<u8>, Vec<u8>) {
         let off = idx * entry_size;
         // Linux filesystem type GUID (non-zero placeholder)
         entries[off..off + 16].copy_from_slice(&[
-            0xaf, 0x3d, 0xc6, 0x0f, 0x83, 0x84, 0x72, 0x47,
-            0x8e, 0x79, 0x3d, 0x69, 0xd8, 0x47, 0x7d, 0xe4,
+            0xaf, 0x3d, 0xc6, 0x0f, 0x83, 0x84, 0x72, 0x47, 0x8e, 0x79, 0x3d, 0x69, 0xd8, 0x47,
+            0x7d, 0xe4,
         ]);
         entries[off + 16] = (idx + 1) as u8;
         entries[off + 32..off + 40].copy_from_slice(&p.start_lba.to_le_bytes());
