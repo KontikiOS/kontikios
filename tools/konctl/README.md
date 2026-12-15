@@ -20,37 +20,40 @@
 
 ## Usage
 
+`konctl` is a member of the root Cargo workspace (single lockfile at the
+repository root), so run it with `-p konctl` from the repository root:
+
 ```sh
-cargo test
-cargo run -- --help
-cargo run -- restore-plan --phase phase1
+cargo test -p konctl
+cargo run -p konctl -- --help
+cargo run -p konctl -- restore-plan --phase phase1
 ```
 
 ## Transactional installer (offline, regular files only)
 
 ```sh
 # Validate an install manifest against the reference (or supplied) GPT:
-cargo run -- verify-manifest --manifest install-manifest.txt \
+cargo run -p konctl -- verify-manifest --manifest install-manifest.txt \
     [--gpt-main gpt_main.bin --gpt-backup gpt_backup.bin]
 
 # Dry-run plan (no writes). --free-bytes is the target filesystem's free
 # space (e.g. from `df`); omit it only to preview without the space check.
-cargo run -- plan-install --manifest install-manifest.txt --image rootfs.tar \
+cargo run -p konctl -- plan-install --manifest install-manifest.txt --image rootfs.tar \
     --free-bytes 100000000 --backup-manifest manifest.tsv
 
 # Execute against a plain directory (temp image -> fsync -> SHA-256
 # readback -> atomic rename -> staged pending A/B state):
-cargo run -- install-file --manifest install-manifest.txt --image rootfs.tar \
+cargo run -p konctl -- install-file --manifest install-manifest.txt --image rootfs.tar \
     --target ./slotdir --free-bytes 100000000 --backup-manifest manifest.tsv
 
 # Simulate initramfs boot decisions / confirmation / rollback / recovery:
-cargo run -- install-boot-once --target ./slotdir   # decrements try_count, falls back when exhausted
-cargo run -- install-confirm   --target ./slotdir   # mark pending slot healthy
-cargo run -- install-rollback  --target ./slotdir   # manual return to fallback slot
-cargo run -- install-recover   --target ./slotdir   # clean temp files, report persisted phase
+cargo run -p konctl -- install-boot-once --target ./slotdir   # decrements try_count, falls back when exhausted
+cargo run -p konctl -- install-confirm   --target ./slotdir   # mark pending slot healthy
+cargo run -p konctl -- install-rollback  --target ./slotdir   # manual return to fallback slot
+cargo run -p konctl -- install-recover   --target ./slotdir   # clean temp files, report persisted phase
 
 # Fault injection (power-loss simulation at each transaction stage):
-cargo run -- install-file ... --fault during-image-write|corrupt-after-write|before-rename|before-state-write|after-state-staged
+cargo run -p konctl -- install-file ... --fault during-image-write|corrupt-after-write|before-rename|before-state-write|after-state-staged
 ```
 
 Rules enforced by the planner/executor: target must be `userdata` (stock
@@ -59,7 +62,10 @@ written), device identity and GPT geometry must match the Kon-Tiki 2
 reference, the off-host backup manifest must be complete when the manifest
 requires it, `image_bytes + min_free_bytes` must fit the supplied free
 space, and all byte/LBA arithmetic is checked. `--target` paths containing
-`/dev` or `mmcblk` are refused.
+`/dev` or `mmcblk` are refused; the resolved target root is re-checked
+after canonicalization, and symlinks inside the target directory are
+refused for writes/reads (only rename-onto/remove of the link itself is
+allowed) — see `docs/architecture/userspace-integration.md` §4.
 
 A reproducible Debian 13 ARM64 rootfs image + install manifest are produced
 by [`build-rootfs.sh`](build-rootfs.sh) (see its `--help`). Permanent

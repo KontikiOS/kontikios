@@ -1,6 +1,9 @@
 # Native SDK, Renderer & Simulator Prototype
 
-> Status: **host-only vertical prototype**. This work proves the userspace
+> Status: **host-only vertical prototype**, integrated on the `userspace`
+> branch with the Linux HAL and the `konctl` installer (see
+> [Userspace Integration](userspace-integration.md) for provenance,
+> subsystem status and validation). This work proves the userspace
 > layering (`app -> kon-sdk -> kon-ui/kon-render -> kon-hal -> simulator`) on a
 > normal Linux PC and in a browser. It is not a hardware bring-up result and
 > does not claim that the stock or mainline E-Ink paths are ready. Panel geometry is taken from

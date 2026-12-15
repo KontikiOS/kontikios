@@ -24,6 +24,7 @@ KontikiOS aims to replace Android with a clean, owner-controlled native Linux en
 > KontikiOS is **NOT** yet a runnable Debian OS on the physical device.
 > - **Verified on hardware (`VERIFIED_DEVICE`):** Linux 6.12 booted from RAM, ran `/init` as PID 1 and served HTTP over USB NCM in the `maskinit` probe (`kernel`). It returned automatically to stock Android. M0/M1 discovery, EDL backup and bounded write/restore were verified separately.
 > - **Not yet verified on physical hardware:** SSH, native Debian rootfs, E-Ink refresh (`ED078KH4`), touchscreen/frontlight/Hall cover drivers, suspend, Wi-Fi/BT, `konctl`, and apps. The Debian 13 `dash` smoke test ran in **QEMU `virt` only**.
+> - **Userspace integration (`userspace` branch, `VERIFIED_OFFLINE` only):** SDK/KonShell/KonSettings, Linux HAL, `konctl` transactional installer (file backend) and rootfs builder are integrated in one workspace with passing host tests and reproducible ARM64 musl builds. Real DRM presentation and suspend remain `BLOCKED`; no block-device writer exists. See [Userspace Integration](docs/architecture/userspace-integration.md).
 
 ---
 
@@ -38,7 +39,10 @@ KontikiOS aims to replace Android with a clean, owner-controlled native Linux en
 
 ## Native SDK & Simulator (Vertical Prototype)
 
-`sdk-bootstrap` carries a host-testable native userspace stack for KontikiOS:
+The `userspace` integration branch carries a host-testable native userspace
+stack for KontikiOS (SDK + Linux HAL + transactional installer in one Cargo
+workspace; provenance, subsystem status and the offline validation report:
+[Userspace Integration](docs/architecture/userspace-integration.md)):
 
 - `kon-hal` — backend-independent display, touch, frontlight, power and battery traits
 - `kon-render` — Gray8 framebuffer, clipping stack, TrueType text (bundled DejaVu, Cyrillic/Unicode), dirty rectangles, dithering, PNG
@@ -70,12 +74,15 @@ cargo run -p kon-shell -- --headless --out home.png        # or .pgm
 cargo run -p kon-settings -- --headless --out settings.png
 
 # ARM64 (Debian 13) static binaries: web simulator + headless, no X11
+# (the rustup toolchain must precede any distro rustc in PATH, otherwise
+# the script fails early: no musl std for the distro rustc)
 rustup target add aarch64-unknown-linux-musl
 ./scripts/build-arm64.sh
+./scripts/check-arm64-repro.sh   # offline double-build bit-identity check
 
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
+cargo test --workspace          # SDK, simulators, Linux HAL and konctl
 ```
 
 Desktop keys: left mouse = touch, `S` = PGM screenshot, `D` = damage overlay,
@@ -95,7 +102,8 @@ driver or waveform hardware. It includes no EPUB/PDF parser; shell books are
 plain-text samples. Fonts are bundled DejaVu Sans/Serif under their original
 license (`crates/kon-render/fonts/LICENSE-DejaVu.txt`).
 
-See [Native SDK Architecture](docs/architecture/native-sdk.md).
+See [Native SDK Architecture](docs/architecture/native-sdk.md) and
+[Userspace Integration: architecture, status & validation](docs/architecture/userspace-integration.md).
 
 ---
 
@@ -131,13 +139,14 @@ Detailed documentation: [Proposed Architecture](docs/architecture/proposed-archi
 - [Installation Design (`INSTALLATION_DESIGN.md`)](docs/storage/INSTALLATION_DESIGN.md) — 9-stage `konctl` architecture and explicit LBA/LUN write allowlist
 - [Recovery & Rollback (`RECOVERY_AND_ROLLBACK.md`)](docs/storage/RECOVERY_AND_ROLLBACK.md) — Double-buffered A/B fallback, power-loss behavior, and stock Android restoration
 - [Hardware eMMC RO Runbook (`HARDWARE_EMMC_RO_RUNBOOK.md`)](docs/storage/HARDWARE_EMMC_RO_RUNBOOK.md) — Reproducible procedure for the first physical RAM-only read-only eMMC probe
-- [`tools/konctl/`](tools/konctl/README.md) — Offline Rust prototype (`cargo test`: identity, GPT, allowlist, backup, image, preflight, A/B rollback, fuzzing)
+- [`tools/konctl/`](tools/konctl/README.md) — Offline Rust tooling in the root workspace (`cargo test -p konctl`: identity, GPT, allowlist, backup, image, preflight, A/B state machine, transactional installer on a regular-file backend with fault injection and recovery, reproducible rootfs builder; no block-device writer exists)
+- [Userspace Integration](docs/architecture/userspace-integration.md) — `userspace` branch provenance (sdk-bootstrap + QA + Linux HAL + installer), subsystem status (`VERIFIED_OFFLINE` vs `BLOCKED` DRM/suspend), FileBackend symlink review, and the full offline validation report
 
 ## Licensing
 
 Original documentation in `KontikiOS/kontikios` is licensed under
-**CC-BY-SA-4.0**; see [`LICENSE`](LICENSE). The Rust crates added by the
-`sdk-bootstrap` branch are source code under the MIT license (matching
-`tools/konctl`). Third-party works and firmware are not relicensed by this
+**CC-BY-SA-4.0**; see [`LICENSE`](LICENSE). The Rust crates in this
+repository (SDK, simulators, Linux HAL and `tools/konctl`) are source code
+under the MIT license. Third-party works and firmware are not relicensed by this
 notice. Kernel DTS/config and host utilities are licensed separately in their
 respective repositories.
