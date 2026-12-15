@@ -209,8 +209,7 @@ fn builder_rejects_newline_names_and_firmware_symlinks() {
     fixture(&rootfs);
     fs::create_dir_all(rootfs.join("lib/firmware/qcom")).unwrap();
     #[cfg(unix)]
-    std::os::unix::fs::symlink("/etc/hostname", rootfs.join("lib/firmware/qcom/link.bin"))
-        .unwrap();
+    std::os::unix::fs::symlink("/etc/hostname", rootfs.join("lib/firmware/qcom/link.bin")).unwrap();
     let (ok, log) = run_builder(&[
         "--from-dir",
         rootfs.to_str().unwrap(),
