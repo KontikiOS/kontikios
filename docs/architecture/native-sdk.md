@@ -122,17 +122,23 @@ refresh support for the simulated panel. A real backend is allowed to promote a
 partial request to a full one, align rectangles or limit their count; the API
 expresses intent, not a hardware promise.
 
-### Future backend mapping
+### Future backend mapping (aligned with the kernel final-v2 E-Ink contract)
 
-- **DRM/KMS:** implement `Display` in the compositor/panel-owner process.
-  Convert `Gray8` to the negotiated DRM format, map `RefreshMode` and damage to
-  the panel's update policy, and use `wait()` as the completion fence. The
-  application and `kon-sdk` do not change.
-- **Stock kernel `sepdc`/fbdev:** keep the vendor ABI isolated in one backend.
-  The exact update struct and completion token are still `UNKNOWN`; do not leak
-  them into public application APIs.
-- **Mainline waveform engine:** owns waveform/LUT selection, temperature bins,
-  power sequencing and VCOM. Applications only supply pixels and damage.
+The physical path is **not** Gray8→DRM. Per `EINK_DISPLAY_CONTRACT.md`
+(kernel `consolidation/final-v2`): applications/`kon-hal` supply the logical
+Gray8 1872×1404 frame plus damage and Full/Partial intent; a future userspace
+**SEPDC service** (sole DRM master) retains previous gray levels, checks the
+WBF and temperature, selects waveforms, packs the 325×1423 wire frames and
+serialises the drive sequence; the kernel/DRM layer only transports wire
+frames (XBGR8888 words) over DSI to the TC358762/MAX17135. Direct Gray8
+modesets are forbidden. `present()` returning, an atomic commit succeeding,
+or a flip event firing is **not** electrophoretic completion — `wait()`
+returns only after the whole drive sequence and clean transaction end.
+Pixel state at entry (and after any error) is unknown: no invented
+`old_gray`. The application and `kon-sdk` do not change; the SEPDC service
+is a new backend-side component behind the same `Display` trait, and the
+exact kernel transport ABI is still `UNKNOWN` until hardware validation
+(H3/H5 gates in the kernel plan).
 
 ## 4. Renderer and typography
 

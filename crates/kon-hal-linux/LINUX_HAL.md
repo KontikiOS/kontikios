@@ -121,48 +121,60 @@ discovery) → `allocate()` (buffer) → `commit()` (presentation) →
 `kon-hal::Display` on top (lazy one-time allocation, partial requests
 always accepted, backend promotes partial→full when it cannot do
 sub-region refresh). `MockDrmBackend` exercises the full lifecycle
-in-memory, including promotion and injected commit failure.
+in-memory, including promotion and injected commit failure. The adapter
+now honours the completion contract: `present` stays `Presenting` until
+`wait()` (or the next present's internal wait) confirms the sequence,
+the single buffer is never rewritten while a sequence is unconfirmed,
+and frame/buffer size mismatches are errors, never silent truncation.
 
 `BlockedDrmBackend` is the real-hardware implementation today: it claims
 no connector, allocates nothing, presents nothing, and returns a
 `BLOCKED` error. **No modeset is ever performed automatically.** The
 `experimental-eink` kernel profile (MSM DRM/DSI command mode +
 `panel-onyx-k2-link`, no fbdev) is the intended driver, but its userspace
-contract is unverified. Before the real backend can present, the kernel
-side must verifiably provide:
+contract is unverified. Per the kernel final-v2 contract
+(`EINK_DISPLAY_CONTRACT.md`), the missing piece is a **userspace SEPDC
+service**: applications supply logical Gray8 1872×1404 + damage + intent
+to `kon-hal`; the service — sole DRM master — retains previous gray
+levels, verifies WBF/temperature, packs the 325×1423 wire frames, owns
+sequencing and completion, and hands wire buffers to DRM for transport
+only. Direct Gray8 modesets are forbidden, and a flip/atomic success is
+never electrophoretic completion. Before the real backend can present,
+the kernel side + SEPDC service must verifiably provide:
 
-1. **Enumeration.** Standard DRM/KMS resource enumeration (connectors,
-   modes, formats) readable without taking modeset ownership; the panel
-   mode for ED078KH4 must be the validated one, not assumed.
+1. **Enumeration.** Standard DRM/KMS enumeration readable without taking
+   modeset ownership; the wire mode (325×1423 words, XBGR8888 in memory)
+   must be the validated one, not assumed from the logical panel size.
 2. **Buffer allocation/format.** A documented path (GEM/dumb buffers or
-   explicit import) with format and stride negotiation. If the panel does
-   not accept `Gray8` natively, who converts, and where the stride/packing
-   rules live, must be specified by the driver contract — userspace must
-   not guess the stock `sepdc` packing.
-3. **Damage / partial refresh.** Discoverable capability only: e.g. the
-   standard plane `damage` clips property actually present on the plane
-   object, with the accepted rectangle semantics (alignment, count
-   limits) documented. **No E-Ink-specific DRM property name is assumed
-   anywhere in this crate**; if the driver adds vendor properties they
-   must be named, typed and documented in the kernel tree first, then
-   mirrored here behind `supports_partial_refresh`.
-4. **Presentation.** Atomic commit (test-only commit first) or page-flip,
-   with explicit ownership (DRM master) rules so no second client can
-   modeset underneath the panel owner.
-5. **Completion.** A signal userspace can wait on per commit (page-flip
-   event / fence) mapped to `wait(sequence)`, including timeout and
-   abandonment semantics — an E-Ink refresh that is still running when
-   the next frame arrives is the failure mode this fence exists for.
-6. **Policy stays in the kernel.** Waveform/LUT selection, temperature
-   bins, VCOM and HV sequencing remain driver responsibilities (staged
-   H0e→H1/H3→H5 in the kernel runbook, HV stays disarmed until the
-   reviewed DT step). Userspace supplies pixels + damage + full/partial
-   intent only.
+   explicit import) for *wire* buffers with format/stride negotiation.
+   Gray8 conversion and packing belong to the SEPDC service; nobody
+   guesses stock `sepdc` packing in the adapter.
+3. **Damage / partial refresh.** Damage is an SDK/host-side hint; the
+   SEPDC service derives regional drive from retained previous levels.
+   Any DRM plane `damage` clips property must actually exist on the
+   plane with documented semantics — **no E-Ink-specific DRM property
+   name is assumed anywhere in this crate**.
+4. **Presentation.** The SEPDC service is the only DRM master; no second
+   client modesets or commits underneath it (no cursor/property/DPMS
+   commits between drive phases). Buffers are immutable until confirmed
+   transfer completion.
+5. **Completion.** `wait(sequence)` returns success only after the whole
+   drive sequence finishes and the transaction ends cleanly — never on
+   page-flip/atomic success alone. Timeout/abandonment leaves the
+   affected pixel state *unknown* and the drive queue stopped; no
+   automatic retry.
+6. **Policy split.** Waveform/LUT selection, WBF checks, temperature
+   bins and previous-level/state tracking live in the userspace SEPDC
+   service. The kernel driver owns clocks/bridge, MD0 interlock and
+   fail-closed MAX17135 HV handling (staged H0e→H1/H3→H5 in the kernel
+   runbook; HV stays disarmed until the reviewed DT step). Userspace
+   above the service supplies pixels + damage + full/partial intent only.
 7. **Power integration.** Suspend/resume and wake-source behaviour
    (power button, lid) must be defined before §4 can unlock.
 
-Until 1–5 are answered from the driver source and a supervised
-single-frame test, mock presentation is the only honest path.
+Until 1–5 are answered from the driver source, a SEPDC service design
+exists, and a supervised single-frame test passes, mock presentation is
+the only honest path.
 
 ## 6. Build & validation
 
