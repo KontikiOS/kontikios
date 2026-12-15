@@ -339,7 +339,7 @@ fn screenshot(stream: &mut TcpStream, snapshot: &Snapshot) -> io::Result<()> {
             &[],
         );
     }
-    let png = encode_png(screen.width, screen.height, &pixels);
+    let png = encode_png(screen.width, screen.height, &pixels)?;
     http::respond(
         stream,
         "200 OK",
@@ -422,6 +422,7 @@ fn run_host<A: App>(app: A, events: mpsc::Receiver<Event>, snapshot: Snapshot) {
     );
     host.start();
     store_snapshot(&snapshot, host.framebuffer().pixels());
+    host.present_succeeded();
 
     let mut clients: Vec<Client> = Vec::new();
     let mut last_mode = Some(RefreshMode::Full);
@@ -449,6 +450,10 @@ fn run_host<A: App>(app: A, events: mpsc::Receiver<Event>, snapshot: Snapshot) {
                 if let Some(mode) = update.mode {
                     last_mode = Some(mode);
                     publish(&mut clients, &host, &update, screen, &snapshot);
+                    // Patches are queued to per-client writers; a client
+                    // that misses one resyncs from the full frame sent on
+                    // (re)connect, so the update counts as presented.
+                    host.present_succeeded();
                 }
                 if announce_state || update.mode.is_some() {
                     send_all(&mut clients, Outbound::Text(state_line(&host)));

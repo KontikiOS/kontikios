@@ -16,7 +16,6 @@ use kon_render::{measure_text, TextStyle};
 /// ~59k-wide glyph; rasterizing comparable sizes attempts multi-gigabyte
 /// coverage allocations. Sizes must be clamped to a sane panel-scale bound.
 #[test]
-#[ignore = "RND-09: TextStyle size u16::MAX is not clamped (measure returns ~59k px)"]
 fn huge_text_size_must_be_clamped() {
     let style = TextStyle::sans(u16::MAX);
     let size = measure_text("W", style);
@@ -31,7 +30,6 @@ fn huge_text_size_must_be_clamped() {
 /// constructor accepted as legal (zero-size framebuffer). Degenerate sizes
 /// must surface as an error, not panic the runner.
 #[test]
-#[ignore = "RND-13: zero-size Framebuffer::surface() panics via expect()"]
 fn zero_size_framebuffer_surface_must_not_panic() {
     use kon_hal::Size;
     let fb = kon_render::Framebuffer::new(Size::new(0, 0));
@@ -43,7 +41,6 @@ fn zero_size_framebuffer_surface_must_not_panic() {
 /// in debug and wraps in release; `right()`/`bottom()` already saturate.
 /// `inset` must saturate likewise.
 #[test]
-#[ignore = "RND-11: Rect::inset overflows i32 near MAX instead of saturating"]
 fn rect_inset_must_saturate() {
     let r = Rect::new(i32::MAX - 1, 0, 100, 100);
     let out = r.inset(10);

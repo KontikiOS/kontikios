@@ -16,13 +16,25 @@ const SIGNATURE: [u8; 8] = [137, 80, 78, 71, 13, 10, 26, 10];
 const MAX_STORED_BLOCK: usize = 65_535;
 
 /// Encodes an 8-bit grayscale image as PNG.
-pub fn encode_png(width: u32, height: u32, pixels: &[u8]) -> Vec<u8> {
-    assert!(width > 0 && height > 0, "PNG dimensions must be non-zero");
-    assert_eq!(
-        pixels.len(),
-        width as usize * height as usize,
-        "PNG pixel count must equal width * height"
-    );
+///
+/// Returns an error instead of panicking when the dimensions are zero or
+/// the pixel slice does not hold exactly `width * height` bytes.
+pub fn encode_png(width: u32, height: u32, pixels: &[u8]) -> io::Result<Vec<u8>> {
+    if width == 0 || height == 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "PNG dimensions must be non-zero",
+        ));
+    }
+    let expected = (width as usize)
+        .checked_mul(height as usize)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "PNG size overflow"))?;
+    if pixels.len() != expected {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "PNG pixel count must equal width * height",
+        ));
+    }
 
     let mut out = Vec::with_capacity(pixels.len() + pixels.len() / 1024 + 256);
     out.extend_from_slice(&SIGNATURE);
@@ -59,14 +71,14 @@ pub fn encode_png(width: u32, height: u32, pixels: &[u8]) -> Vec<u8> {
     zlib.extend_from_slice(&adler32(&raw).to_be_bytes());
     write_chunk(&mut out, b"IDAT", &zlib);
     write_chunk(&mut out, b"IEND", &[]);
-    out
+    Ok(out)
 }
 
 pub fn write_png(path: &Path, width: u32, height: u32, pixels: &[u8]) -> io::Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
-    fs::write(path, encode_png(width, height, pixels))
+    fs::write(path, encode_png(width, height, pixels)?)
 }
 
 fn write_chunk(out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
@@ -142,7 +154,7 @@ mod tests {
 
     #[test]
     fn png_has_valid_signature_ihdr_and_crcs() {
-        let png = encode_png(2, 2, &[0, 64, 128, 255]);
+        let png = encode_png(2, 2, &[0, 64, 128, 255]).unwrap();
         assert_eq!(&png[..8], &SIGNATURE);
 
         let ihdr_len = u32::from_be_bytes(png[8..12].try_into().unwrap()) as usize;
@@ -163,7 +175,7 @@ mod tests {
     #[test]
     fn pixels_round_trip_through_the_stored_deflate_stream() {
         let pixels: Vec<u8> = (0..12).collect();
-        let png = encode_png(4, 3, &pixels);
+        let png = encode_png(4, 3, &pixels).unwrap();
         let idat = png
             .windows(4)
             .position(|window| window == b"IDAT")
@@ -181,7 +193,7 @@ mod tests {
     #[test]
     fn large_images_use_multiple_blocks() {
         let pixels = vec![7u8; 70_000 * 2];
-        let png = encode_png(70_000, 2, &pixels);
+        let png = encode_png(70_000, 2, &pixels).unwrap();
         let idat = png.windows(4).position(|w| w == b"IDAT").unwrap();
         let len = u32::from_be_bytes(png[idat - 4..idat].try_into().unwrap()) as usize;
         let raw = inflate_stored(&png[idat + 4..idat + 4 + len]);

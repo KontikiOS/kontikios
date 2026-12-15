@@ -91,7 +91,7 @@ pub fn run<A: App>(app: A, config: SimConfig) -> Result<(), SimError> {
         SimBattery::default(),
     );
     let update = host.start();
-    present(&mut display, &host, &update)?;
+    present(&mut display, &mut host, &update)?;
 
     println!(
         "KontikiOS Simulator | {}x{} Gray8 | window {}x{} | overdraw at {}x",
@@ -144,15 +144,15 @@ pub fn run<A: App>(app: A, config: SimConfig) -> Result<(), SimError> {
         }
         if full_refresh {
             let update = host.force_full();
-            present(&mut display, &host, &update)?;
+            present(&mut display, &mut host, &update)?;
         }
         if power_button {
             let update = host.press_power();
-            present(&mut display, &host, &update)?;
+            present(&mut display, &mut host, &update)?;
         }
         if back_button {
             let update = host.back();
-            present(&mut display, &host, &update)?;
+            present(&mut display, &mut host, &update)?;
         }
 
         let window_size = display.window_size();
@@ -167,7 +167,7 @@ pub fn run<A: App>(app: A, config: SimConfig) -> Result<(), SimError> {
         };
 
         let update = host.pointer(panel_point, down);
-        present(&mut display, &host, &update)?;
+        present(&mut display, &mut host, &update)?;
     }
 
     Ok(())
@@ -175,7 +175,7 @@ pub fn run<A: App>(app: A, config: SimConfig) -> Result<(), SimError> {
 
 fn present<A: App, F: Frontlight, P: Power, B: Battery>(
     display: &mut SimDisplay,
-    host: &Host<A, F, P, B>,
+    host: &mut Host<A, F, P, B>,
     update: &Update,
 ) -> Result<(), SimError> {
     if let Some(mode) = update.mode {
@@ -184,7 +184,21 @@ fn present<A: App, F: Frontlight, P: Power, B: Battery>(
         } else {
             update.damage.rects()
         };
-        display.present(host.framebuffer().surface(), damage, mode)?;
+        let result = host
+            .framebuffer()
+            .surface()
+            .map_err(SimError::Display)
+            .and_then(|surface| display.present(surface, damage, mode).map_err(SimError::Display))
+            .and_then(|()| display.wait().map_err(SimError::Display));
+        match result {
+            Ok(()) => host.present_succeeded(),
+            Err(e) => {
+                // Never drop unconfirmed damage: re-queue it for the next
+                // commit before surfacing the backend error.
+                host.present_failed();
+                return Err(e);
+            }
+        }
     }
     Ok(())
 }

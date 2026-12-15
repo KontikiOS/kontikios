@@ -44,6 +44,15 @@ pub struct Stats {
 }
 
 /// Owns an application and drives it identically on every backend.
+///
+/// Damage lifecycle: each [`Update`] with a mode is remembered as *pending*.
+/// The runner must call [`Host::present_succeeded`] after the backend has
+/// presented **and** confirmed completion (`Display::wait`), or
+/// [`Host::present_failed`] if presenting failed. Unconfirmed damage is
+/// restored into the framebuffer damage queue at the next commit, so a
+/// failed present never silently loses the changed regions; a failed *full*
+/// refresh additionally upgrades the next refresh to Full. Damage is only
+/// ever dropped on confirmed success.
 pub struct Host<A, F, P, B> {
     app: A,
     screen: Size,
@@ -53,8 +62,13 @@ pub struct Host<A, F, P, B> {
     battery: B,
     framebuffer: Framebuffer,
     pointer_down: bool,
+    /// The current contact only woke the device; its Down was never
+    /// dispatched, so its release must not synthesize an Up either.
+    wake_consumed: bool,
     last_point: Point,
     stats: Stats,
+    pending: Option<Update>,
+    force_full_next: bool,
 }
 
 impl<A: App, F: Frontlight, P: Power, B: Battery> Host<A, F, P, B> {
@@ -68,8 +82,11 @@ impl<A: App, F: Frontlight, P: Power, B: Battery> Host<A, F, P, B> {
             battery,
             framebuffer: Framebuffer::new(screen),
             pointer_down: false,
+            wake_consumed: false,
             last_point: Point::default(),
             stats: Stats::default(),
+            pending: None,
+            force_full_next: false,
         }
     }
 
@@ -94,13 +111,18 @@ impl<A: App, F: Frontlight, P: Power, B: Battery> Host<A, F, P, B> {
             if !wake {
                 request =
                     request.merge(self.dispatch(AppEvent::Touch(touch(TouchPhase::Down, point))));
+            } else {
+                self.wake_consumed = true;
             }
             self.pointer_down = true;
-        } else if down && self.pointer_down && point != self.last_point {
+        } else if down && self.pointer_down && point != self.last_point && !self.wake_consumed {
             request = request.merge(self.dispatch(AppEvent::Touch(touch(TouchPhase::Move, point))));
         } else if !down && self.pointer_down {
-            request = request.merge(self.dispatch(AppEvent::Touch(touch(TouchPhase::Up, point))));
+            if !self.wake_consumed {
+                request = request.merge(self.dispatch(AppEvent::Touch(touch(TouchPhase::Up, point))));
+            }
             self.pointer_down = false;
+            self.wake_consumed = false;
         }
         self.last_point = point;
 
@@ -108,13 +130,19 @@ impl<A: App, F: Frontlight, P: Power, B: Battery> Host<A, F, P, B> {
     }
 
     /// Emulates the hardware power button: sleeps an active device and wakes a
-    /// suspended one.
+    /// suspended one. Suspending cancels any in-flight contact, so a finger
+    /// still sliding afterwards cannot dispatch Moves to the sleeping app;
+    /// the next press is consumed by the wake path in [`Host::pointer`].
     pub fn press_power(&mut self) -> Update {
         let target = if self.power.state() == PowerState::Suspended {
             PowerState::Active
         } else {
             PowerState::Suspended
         };
+        if target == PowerState::Suspended {
+            self.pointer_down = false;
+            self.wake_consumed = false;
+        }
         self.power.request(target);
         let request = self.dispatch(AppEvent::Power(target));
         self.commit(request)
@@ -164,7 +192,43 @@ impl<A: App, F: Frontlight, P: Power, B: Battery> Host<A, F, P, B> {
         self.stats
     }
 
+    /// Records that the last [`Update`] was presented *and* its completion
+    /// was confirmed (`Display::wait()` returned Ok). Its damage is dropped.
+    pub fn present_succeeded(&mut self) {
+        self.pending = None;
+    }
+
+    /// Records that presenting the last [`Update`] failed. Its damage goes
+    /// back into the damage queue (merged into the next commit), and a failed
+    /// Full refresh upgrades the next refresh to Full.
+    pub fn present_failed(&mut self) {
+        if let Some(update) = self.pending.take() {
+            if update.mode == Some(RefreshMode::Full) {
+                self.force_full_next = true;
+            }
+            self.framebuffer.restore_damage(&update.damage);
+        }
+    }
+
+    fn restore_pending(&mut self) {
+        if let Some(update) = self.pending.take() {
+            if update.mode == Some(RefreshMode::Full) {
+                self.force_full_next = true;
+            }
+            self.framebuffer.restore_damage(&update.damage);
+        }
+    }
+
     fn commit(&mut self, request: RefreshRequest) -> Update {
+        // Damage from a previous update the runner never confirmed is
+        // re-queued before drawing, so it cannot be lost between commits.
+        self.restore_pending();
+        let request = if self.force_full_next && request.is_some() {
+            self.force_full_next = false;
+            RefreshRequest::Full
+        } else {
+            request
+        };
         if !request.is_some() {
             return Update::default();
         }
@@ -195,10 +259,12 @@ impl<A: App, F: Frontlight, P: Power, B: Battery> Host<A, F, P, B> {
             damage.area()
         };
 
-        Update {
+        let update = Update {
             mode: Some(mode),
             damage,
-        }
+        };
+        self.pending = Some(update.clone());
+        update
     }
 
     fn dispatch(&mut self, event: AppEvent) -> RefreshRequest {
@@ -359,6 +425,10 @@ mod tests {
                     self.dirty = true;
                     RefreshRequest::Full
                 }
+                AppEvent::Power(PowerState::Suspended) => {
+                    self.button.cancel();
+                    RefreshRequest::None
+                }
                 _ => RefreshRequest::None,
             }
         }
@@ -394,6 +464,7 @@ mod tests {
     fn clicking_the_button_produces_a_small_partial_update() {
         let mut host = host();
         host.start();
+        host.present_succeeded();
         let down = host.pointer(Point::new(100, 60), true);
         assert_eq!(down.mode, Some(RefreshMode::Partial));
         let up = host.pointer(Point::new(100, 60), false);
@@ -408,6 +479,7 @@ mod tests {
     fn idle_pointer_produces_no_update() {
         let mut host = host();
         host.start();
+        host.present_succeeded();
         let update = host.pointer(Point::new(5, 5), false);
         assert!(update.is_empty());
         assert_eq!(host.stats().frames, 1);
@@ -417,6 +489,7 @@ mod tests {
     fn power_button_toggles_suspension_and_wakes_on_touch() {
         let mut host = host();
         host.start();
+        host.present_succeeded();
         host.press_power();
         assert_eq!(host.power().state(), PowerState::Suspended);
         let wake = host.pointer(Point::new(100, 60), true);
@@ -428,6 +501,7 @@ mod tests {
     fn force_full_reports_the_whole_panel() {
         let mut host = host();
         host.start();
+        host.present_succeeded();
         let update = host.force_full();
         assert_eq!(update.mode, Some(RefreshMode::Full));
         assert_eq!(host.stats().last_damage_pixels, 400 * 300);
@@ -437,6 +511,7 @@ mod tests {
     fn external_frontlight_change_notifies_the_application() {
         let mut host = host();
         host.start();
+        host.present_succeeded();
         let level = FrontlightLevel {
             white: 200,
             warm: 40,
@@ -458,5 +533,57 @@ mod tests {
         assert_eq!(battery.info().percent, 78);
         battery.set_info(BatteryInfo::new(41, BatteryState::Charging));
         assert_eq!(battery.info().state, BatteryState::Charging);
+    }
+
+    #[test]
+    fn failed_present_requeues_damage_for_the_next_commit() {
+        let mut host = host();
+        let _ = host.start();
+        host.present_failed(); // start's Full was never presented
+        let down = host.pointer(Point::new(100, 60), true);
+        // The failed Full upgraded this refresh and covers the lost damage.
+        assert_eq!(down.mode, Some(RefreshMode::Full));
+        assert!(down.damage.area() >= 400 * 300 - 1);
+    }
+
+    #[test]
+    fn unconfirmed_damage_is_restored_at_the_next_commit() {
+        let mut host = host();
+        let _ = host.start();
+        host.present_succeeded();
+        let down = host.pointer(Point::new(100, 60), true);
+        assert_eq!(down.mode, Some(RefreshMode::Partial));
+        let down_area = down.damage.area();
+        assert!(down_area > 0 && down_area < 400 * 300);
+        // Runner never confirms the Down present; the Up commit must still
+        // carry the Down damage (merged), not lose it.
+        let up = host.pointer(Point::new(100, 60), false);
+        assert_eq!(up.mode, Some(RefreshMode::Partial));
+        assert!(up.damage.area() >= down_area);
+    }
+
+    #[test]
+    fn suspend_mid_press_cancels_the_contact() {
+        let mut host = host();
+        let _ = host.start();
+        host.present_succeeded();
+        let _ = host.pointer(Point::new(100, 60), true);
+        host.present_succeeded();
+        let _ = host.press_power(); // suspend mid-press
+        host.present_succeeded();
+        assert_eq!(host.power().state(), PowerState::Suspended);
+        // Sliding while suspended must not dispatch Moves: the press is
+        // consumed by the wake path (the app only redraws for Power(Active)).
+        let slide = host.pointer(Point::new(120, 60), true);
+        assert_eq!(host.power().state(), PowerState::Active);
+        assert_eq!(slide.mode, Some(RefreshMode::Full)); // wake redraw only
+        // Releasing the consumed press produces no click...
+        let _ = host.pointer(Point::new(120, 60), false);
+        assert_eq!(host.app.clicks, 0);
+        // ...and a fresh press/release still clicks exactly once.
+        let _ = host.pointer(Point::new(100, 60), true);
+        host.present_succeeded();
+        let _ = host.pointer(Point::new(100, 60), false);
+        assert_eq!(host.app.clicks, 1);
     }
 }

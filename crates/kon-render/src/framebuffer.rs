@@ -1,6 +1,6 @@
 //! Gray8 framebuffer and drawing primitives.
 
-use kon_hal::{Rect, Size, Surface};
+use kon_hal::{DisplayError, Rect, Size, Surface};
 
 use crate::damage::Damage;
 use crate::dither::dither_pixel;
@@ -19,6 +19,10 @@ pub struct Framebuffer {
 }
 
 impl Framebuffer {
+    /// Creates a framebuffer initially filled with white (255). That is a
+    /// logical-canvas initialisation only: it is **not** a claim that the
+    /// physical panel is white. Backends must treat the entry pixel state as
+    /// unknown (see the `kon-hal` `Display::present` contract).
     pub fn new(size: Size) -> Self {
         let bounds = Rect::from_size(size);
         Self {
@@ -49,9 +53,10 @@ impl Framebuffer {
         &self.pixels
     }
 
-    pub fn surface(&self) -> Surface<'_> {
+    /// Borrows the pixels as a [`Surface`]. Fails instead of panicking for a
+    /// degenerate (zero-area) framebuffer.
+    pub fn surface(&self) -> Result<Surface<'_>, DisplayError> {
         Surface::new(&self.pixels, self.size, self.size.width as usize)
-            .expect("framebuffer geometry is always valid")
     }
 
     pub fn pixel(&self, x: i32, y: i32) -> Option<u8> {
@@ -130,50 +135,60 @@ impl Framebuffer {
     }
 
     /// Draws an unfilled rectangle border. `thickness` is clamped to at least 1.
+    ///
+    /// Edges are those of the *original* rect, clipped per fill: a partially
+    /// offscreen rect never gains a spurious border along the panel/clip edge.
     pub fn stroke_rect(&mut self, rect: Rect, thickness: i32, shade: u8) {
-        let Some(clipped) = self.visible_rect(rect) else {
+        if rect.is_empty() {
             return;
-        };
+        }
         let t = thickness.max(1);
-        self.fill_rect(Rect::new(clipped.x, clipped.y, clipped.width, t), shade);
+        self.fill_rect(Rect::new(rect.x, rect.y, rect.width, t), shade);
         self.fill_rect(
-            Rect::new(clipped.x, clipped.bottom() - t, clipped.width, t),
+            Rect::new(rect.x, rect.bottom() - t, rect.width, t),
             shade,
         );
-        self.fill_rect(Rect::new(clipped.x, clipped.y, t, clipped.height), shade);
-        self.fill_rect(
-            Rect::new(clipped.right() - t, clipped.y, t, clipped.height),
-            shade,
-        );
+        self.fill_rect(Rect::new(rect.x, rect.y, t, rect.height), shade);
+        self.fill_rect(Rect::new(rect.right() - t, rect.y, t, rect.height), shade);
     }
 
     /// Draws a straight line with a square brush of `thickness` pixels.
+    ///
+    /// Coordinates are i32 but all intermediate math is i64/saturating, so
+    /// extreme endpoints clip instead of overflowing. Thickness is clamped
+    /// to `[1, 1024]` so a hostile size cannot force an unbounded brush loop.
     pub fn draw_line(&mut self, x0: i32, y0: i32, x1: i32, y1: i32, thickness: i32, shade: u8) {
-        let t = thickness.max(1);
+        let t = thickness.clamp(1, 1024);
+        let half = (t / 2) as i64;
+        let width = (x0 as i64 - x1 as i64).abs() + t as i64;
+        let height = (y0 as i64 - y1 as i64).abs() + t as i64;
         let bounds = Rect::new(
-            x0.min(x1) - t / 2,
-            y0.min(y1) - t / 2,
-            (x0 - x1).abs() + t,
-            (y0 - y1).abs() + t,
+            (x0.min(x1) as i64 - half).clamp(i32::MIN as i64, i32::MAX as i64) as i32,
+            (y0.min(y1) as i64 - half).clamp(i32::MIN as i64, i32::MAX as i64) as i32,
+            width.min(i32::MAX as i64) as i32,
+            height.min(i32::MAX as i64) as i32,
         );
         let Some(clipped) = self.visible_rect(bounds) else {
             return;
         };
 
-        let mut x = x0;
-        let mut y = y0;
-        let dx = (x1 - x0).abs();
-        let sx = if x0 < x1 { 1 } else { -1 };
-        let dy = -(y1 - y0).abs();
-        let sy = if y0 < y1 { 1 } else { -1 };
+        let (mut x, mut y) = (x0 as i64, y0 as i64);
+        let dx = (x1 as i64 - x0 as i64).abs();
+        let sx: i64 = if x0 < x1 { 1 } else { -1 };
+        let dy = -(y1 as i64 - y0 as i64).abs();
+        let sy: i64 = if y0 < y1 { 1 } else { -1 };
         let mut error = dx + dy;
         loop {
-            for oy in 0..t {
-                for ox in 0..t {
-                    self.put_pixel(x - t / 2 + ox, y - t / 2 + oy, shade);
+            for oy in 0..t as i64 {
+                for ox in 0..t as i64 {
+                    self.put_pixel(
+                        (x - half + ox).clamp(i32::MIN as i64, i32::MAX as i64) as i32,
+                        (y - half + oy).clamp(i32::MIN as i64, i32::MAX as i64) as i32,
+                        shade,
+                    );
                 }
             }
-            if x == x1 && y == y1 {
+            if x == x1 as i64 && y == y1 as i64 {
                 break;
             }
             let twice = 2 * error;
@@ -190,23 +205,35 @@ impl Framebuffer {
     }
 
     /// Filled circle centered on `(cx, cy)`.
+    ///
+    /// Radius is clamped to a panel-scale bound and all distance math is
+    /// i64, so extreme centers/radii clip instead of overflowing.
     pub fn fill_circle(&mut self, cx: i32, cy: i32, radius: i32, shade: u8) {
         if radius < 0 {
             return;
         }
-        let bounds = Rect::new(cx - radius, cy - radius, radius * 2 + 1, radius * 2 + 1);
+        let radius = radius.min(16384) as i64;
+        let (cx, cy) = (cx as i64, cy as i64);
+        let bounds = Rect::new(
+            (cx - radius).clamp(i32::MIN as i64, i32::MAX as i64) as i32,
+            (cy - radius).clamp(i32::MIN as i64, i32::MAX as i64) as i32,
+            (2 * radius + 1).min(i32::MAX as i64) as i32,
+            (2 * radius + 1).min(i32::MAX as i64) as i32,
+        );
         let Some(clipped) = self.visible_rect(bounds) else {
             return;
         };
         let r2 = radius * radius;
         for y in clipped.y..clipped.bottom() {
-            let dy = y - cy;
+            let dy = y as i64 - cy;
             let remaining = r2 - dy * dy;
             if remaining < 0 {
                 continue;
             }
-            let dx = (remaining as f64).sqrt() as i32;
-            for x in (cx - dx).max(clipped.x)..=(cx + dx).min(clipped.right() - 1) {
+            let dx = (remaining as f64).sqrt() as i64;
+            let x_lo = (cx - dx).max(clipped.x as i64).clamp(i32::MIN as i64, i32::MAX as i64) as i32;
+            let x_hi = (cx + dx).min(clipped.right() as i64 - 1).clamp(i32::MIN as i64, i32::MAX as i64) as i32;
+            for x in x_lo..=x_hi {
                 self.put_pixel(x, y, shade);
             }
         }
@@ -219,16 +246,24 @@ impl Framebuffer {
     pub fn draw_text(&mut self, x: i32, y: i32, text: &str, style: TextStyle, shade: u8) {
         let line_height = font::line_height(style);
         for (index, line) in text.split('\n').enumerate() {
-            let baseline = y + index as i32 * line_height + font::ascent(style);
+            let baseline = y
+                .saturating_add((index as i32).saturating_mul(line_height))
+                .saturating_add(font::ascent(style));
             font::draw_line(self, x as f32, baseline, line, style, shade);
         }
     }
 
     pub fn draw_text_centered(&mut self, rect: Rect, text: &str, style: TextStyle, shade: u8) {
         let measured = measure_text(text, style);
-        let x = rect.x + (rect.width - measured.width as i32) / 2;
-        let y = rect.y + (rect.height - measured.height as i32) / 2;
+        let x = (rect.x as i64 + (rect.width as i64 - measured.width as i64) / 2)
+            .clamp(i32::MIN as i64, i32::MAX as i64) as i32;
+        let y = (rect.y as i64 + (rect.height as i64 - measured.height as i64) / 2)
+            .clamp(i32::MIN as i64, i32::MAX as i64) as i32;
+        // Centered text wider/taller than the rect clips to the rect instead
+        // of spilling into neighbouring widgets' damage.
+        self.push_clip(rect);
         self.draw_text(x, y, text, style, shade);
+        self.pop_clip();
     }
 
     pub fn damage(&self) -> &Damage {
@@ -237,6 +272,13 @@ impl Framebuffer {
 
     pub fn take_damage(&mut self) -> Damage {
         std::mem::take(&mut self.damage)
+    }
+
+    /// Puts previously taken damage back, for backends that failed to present
+    /// it. Restored rects merge with damage recorded since (the damage list
+    /// only ever grows/shrinks to supersets, never loses coverage).
+    pub fn restore_damage(&mut self, damage: &Damage) {
+        self.damage.extend(damage.rects().iter().copied());
     }
 
     pub fn mark_all(&mut self) {
