@@ -128,6 +128,11 @@
 - **Expected Result:** Discovery lists nearby devices; pairing, bonding, and HID/GATT connection succeed without UART framing errors or IBS stalls.
 - **Failure Criteria:** Empty scan, UART overrun/framing errors at `3.2 Mbps`, or disconnect/crash during pairing.
 
+- **Safety & Privacy Invariants (Run 3+):**
+  - Confirm `rmtfs` opens ONLY RAM-backed `/run/rmtfs/modem_*` files (`ls -l /proc/$(pgrep -x rmtfs)/fd` shows zero `/dev/mmcblk*` partition handles).
+  - Confirm `systemctl stop kontikios-wireless-radio.service` only soft-blocks `wifi` + `bluetooth`, unbinds `18800000.wifi`, and stops `4080000.remoteproc` without disabling regulators shared by display/eMMC/USB (`l6`/`l9`/`l13` stay refcounted if another consumer holds them).
+  - Verify cross-reboot MAC stability by comparing Boot 1 vs Boot 2 MAC equality in memory without printing raw `/sys/devices/soc0/serial_number`, `androidboot.serialno`, or derived MACs into saved evidence logs.
+
 ### Stage 11 — Suspend/Resume & Power Consumption Baseline
 - **Dependencies:** Stages 1–10; battery operation (USB unplugged after triggering, or inline current meter); `90-wcn3990-pm.rules` (`power_save on`).
 - **Action:**
