@@ -110,6 +110,27 @@ init_bluetooth() {
     fi
 }
 
+wait_qrtr_host_services() {
+    [ "${KONTIKIOS_SKIP_QRTR_WAIT:-0}" = "1" ] && return 0
+    command -v qrtr-lookup >/dev/null 2>&1 || return 0
+
+    i=0
+    while [ "$i" -lt "$WAIT_SECS" ]; do
+        qout="$(qrtr-lookup 2>/dev/null || true)"
+        if printf '%s\n' "$qout" | grep -qE '^[[:space:]]*14[[:space:]]' && \
+           printf '%s\n' "$qout" | grep -qE '^[[:space:]]*4096[[:space:]]' && \
+           printf '%s\n' "$qout" | grep -qE '^[[:space:]]*4097[[:space:]]'; then
+            log "QRTR host services (14 rmtfs, 4096 tqftp, 4097 diag) ready"
+            return 0
+        fi
+        [ "$DRY_RUN" = "1" ] && return 0
+        sleep 1
+        i=$((i + 1))
+    done
+    log "WARN timed out waiting for QRTR host services (14/4096/4097)"
+    return 0
+}
+
 wait_qrtr_wlan() {
     [ "${KONTIKIOS_SKIP_QRTR_WAIT:-0}" = "1" ] && return 0
     command -v qrtr-lookup >/dev/null 2>&1 || return 0
@@ -140,6 +161,8 @@ init_wifi() {
         log "ERROR could not find MPSS remoteproc" >&2
         return 1
     }
+
+    wait_qrtr_host_services
 
     state="$(tr -d '[:space:]' < "$rproc/state" 2>/dev/null || true)"
     if [ "$state" != "running" ]; then
