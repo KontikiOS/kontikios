@@ -1,0 +1,17 @@
+# /etc/systemd/system/kontikios-qrtr-diag-sink.service
+# Keep SDM636/WCN3990 MPSS alive by answering AP DIAG over QRTR (0x1001:0,2,4).
+
+[Unit]
+Description=KontikiOS QRTR DIAG Sink for WCN3990 MPSS
+DefaultDependencies=no
+After=systemd-modules-load.service
+Before=kontikios-wireless-radio.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/sbin/kontikios-qrtr-diag-sink
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

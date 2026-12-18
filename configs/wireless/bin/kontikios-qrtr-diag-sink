@@ -1,0 +1,191 @@
+#!/usr/bin/perl
+# SPDX-License-Identifier: GPL-2.0-or-later
+# kontikios-qrtr-diag-sink: Minimal AP-side Qualcomm DIAG over QRTR sink.
+#
+# Prevents SDM636/WCN3990 MPSS crash ("Task starvation: diag") when running
+# mainline Linux without a vendor diag kernel driver. Publishes DIAG service
+# 0x1001 instances 0 (CNTL), 2 (DATA), and 4 (DCI) and drains incoming packets.
+# Uses only Perl built-ins (perl-base compatible, zero extra packages).
+
+use strict;
+use warnings;
+
+use constant {
+    AF_QIPCRTR          => 42,
+    SOCK_DGRAM          => 2,
+    QRTR_PORT_CTRL      => 0xfffffffe,
+    QRTR_TYPE_NEW_SERVER => 4,
+    QRTR_TYPE_DEL_SERVER => 5,
+    QRTR_TYPE_NEW_LOOKUP => 10,
+    DIAG_SERVICE        => 0x1001,
+    DIAG_CMD_INST       => 1,
+    REPUBLISH_SECS      => 10,
+};
+
+my @DIAG_INSTANCES = (0, 2, 4);
+my $RUNNING = 1;
+$SIG{TERM} = sub { $RUNNING = 0; };
+$SIG{INT}  = sub { $RUNNING = 0; };
+
+sub pack_sockaddr_qrtr {
+    my ($node, $port) = @_;
+    return pack('SxxLL', AF_QIPCRTR, $node, $port);
+}
+
+sub unpack_sockaddr_qrtr {
+    my ($raw) = @_;
+    return unpack('SxxLL', $raw);
+}
+
+sub pack_ctrl_pkt {
+    my ($cmd, $service, $instance, $node, $port) = @_;
+    return pack('V5', $cmd, $service // 0, $instance // 0, $node // 0, $port // 0);
+}
+
+sub unpack_ctrl_pkt {
+    my ($raw) = @_;
+    return () unless defined($raw) && length($raw) >= 20;
+    return unpack('V5', $raw);
+}
+
+sub sink_due {
+    my ($state, $now) = @_;
+    return 1 if !$state->{since};
+    return 1 if !$state->{up} && ($now - $state->{since}) >= REPUBLISH_SECS;
+    return 0;
+}
+
+sub sink_notice {
+    my ($state, $my_node, $cmd, $svc, $inst, $node) = @_;
+    return 0 if $svc != DIAG_SERVICE || $inst != DIAG_CMD_INST || $node == $my_node;
+    if ($cmd == QRTR_TYPE_NEW_SERVER && !$state->{up}) {
+        $state->{up} = 1;
+        return 1;
+    }
+    if ($cmd == QRTR_TYPE_DEL_SERVER && $state->{up}) {
+        $state->{up}    = 0;
+        $state->{since} = 0;
+        return 1;
+    }
+    return 0;
+}
+
+sub qrtr_socket {
+    my $fh;
+    socket($fh, AF_QIPCRTR, SOCK_DGRAM, 0)
+        or die "kontikios-qrtr-diag-sink: socket(AF_QIPCRTR): $!\n";
+    return $fh;
+}
+
+sub ctrl_send {
+    my ($fh, $pkt) = @_;
+    my $me = getsockname($fh)
+        or die "kontikios-qrtr-diag-sink: getsockname: $!\n";
+    my (undef, $node, undef) = unpack_sockaddr_qrtr($me);
+    my $dest = pack_sockaddr_qrtr($node, QRTR_PORT_CTRL);
+    defined(send($fh, $pkt, 0, $dest))
+        or die "kontikios-qrtr-diag-sink: send(ctrl): $!\n";
+    return;
+}
+
+sub run_self_test {
+    my $sa = pack_sockaddr_qrtr(7, QRTR_PORT_CTRL);
+    die "bad sockaddr_qrtr length" unless length($sa) == 12;
+    my ($fam, $node, $port) = unpack_sockaddr_qrtr($sa);
+    die "bad sockaddr_qrtr fields" unless $fam == AF_QIPCRTR && $node == 7 && $port == QRTR_PORT_CTRL;
+
+    my $pkt = pack_ctrl_pkt(QRTR_TYPE_NEW_SERVER, DIAG_SERVICE, 2, 1, 5000);
+    die "bad qrtr_ctrl_pkt length" unless length($pkt) == 20;
+    my @f = unpack_ctrl_pkt($pkt);
+    die "bad qrtr_ctrl_pkt fields"
+        unless $f[0] == QRTR_TYPE_NEW_SERVER && $f[1] == DIAG_SERVICE && $f[2] == 2 && $f[3] == 1 && $f[4] == 5000;
+
+    my $state = { up => 0, since => 0 };
+    die "expected initial due" unless sink_due($state, 100);
+    $state->{since} = 100;
+    die "unexpected due before timeout" if sink_due($state, 109);
+    die "expected due at timeout" unless sink_due($state, 110);
+
+    # Ignore our own node's announcements and non-CMD instances
+    die "ignored self node" if sink_notice($state, 1, QRTR_TYPE_NEW_SERVER, DIAG_SERVICE, DIAG_CMD_INST, 1);
+    die "ignored CNTL inst" if sink_notice($state, 1, QRTR_TYPE_NEW_SERVER, DIAG_SERVICE, 0, 2);
+
+    # Modem CMD server appears -> mark up
+    die "expected modem up change"
+        unless sink_notice($state, 1, QRTR_TYPE_NEW_SERVER, DIAG_SERVICE, DIAG_CMD_INST, 2);
+    die "expected up=1" unless $state->{up} == 1;
+    die "unexpected due while up" if sink_due($state, 999);
+
+    # Modem restarts -> reset to down & republish immediately
+    die "expected modem down change"
+        unless sink_notice($state, 1, QRTR_TYPE_DEL_SERVER, DIAG_SERVICE, DIAG_CMD_INST, 2);
+    die "expected up=0" unless $state->{up} == 0;
+    die "expected immediate due after del" unless sink_due($state, 1000);
+
+    print "kontikios-qrtr-diag-sink self-test OK\n";
+    return 0;
+}
+
+sub run_sink {
+    $| = 1;
+    my $ctrl_fh = qrtr_socket();
+    my $me = getsockname($ctrl_fh)
+        or die "kontikios-qrtr-diag-sink: getsockname: $!\n";
+    my (undef, $my_node, undef) = unpack_sockaddr_qrtr($me);
+
+    ctrl_send($ctrl_fh, pack_ctrl_pkt(QRTR_TYPE_NEW_LOOKUP, DIAG_SERVICE, 0, 0, 0));
+
+    my $state = { up => 0, since => 0 };
+    my $srv_fh;
+    my $buf;
+
+    while ($RUNNING) {
+        my $now = time();
+        if (!defined($srv_fh) || sink_due($state, $now)) {
+            if (defined($srv_fh)) {
+                close($srv_fh);
+                undef $srv_fh;
+            }
+            $srv_fh = qrtr_socket();
+            for my $inst (@DIAG_INSTANCES) {
+                eval { ctrl_send($srv_fh, pack_ctrl_pkt(QRTR_TYPE_NEW_SERVER, DIAG_SERVICE, $inst, 0, 0)); };
+                warn $@ if $@;
+            }
+            $state->{since} = $now;
+            print "kontikios-qrtr-diag-sink: published 0x1001:0,2,4 (waiting for modem)\n";
+        }
+
+        my $rin = '';
+        vec($rin, fileno($ctrl_fh), 1) = 1;
+        vec($rin, fileno($srv_fh),  1) = 1 if defined($srv_fh);
+        my $nfound = select(my $rout = $rin, undef, undef, 1.0);
+        next if !defined($nfound) || $nfound <= 0;
+
+        if (defined($srv_fh) && vec($rout, fileno($srv_fh), 1)) {
+            recv($srv_fh, $buf, 65536, 0);
+        }
+        if (vec($rout, fileno($ctrl_fh), 1)) {
+            my $raw;
+            recv($ctrl_fh, $raw, 64, 0);
+            my ($cmd, $svc, $inst, $node, undef) = unpack_ctrl_pkt($raw);
+            if (defined($cmd) && sink_notice($state, $my_node, $cmd, $svc, $inst, $node)) {
+                print $state->{up}
+                    ? "kontikios-qrtr-diag-sink: modem diag connected\n"
+                    : "kontikios-qrtr-diag-sink: modem diag disconnected; republishing\n";
+            }
+        }
+    }
+
+    close($srv_fh) if defined($srv_fh);
+    close($ctrl_fh);
+    return 0;
+}
+
+my $arg = $ARGV[0] // '';
+if ($arg eq '--self-test') {
+    exit run_self_test();
+} elsif ($arg eq '') {
+    exit run_sink();
+} else {
+    die "Usage: $0 [--self-test]\n";
+}

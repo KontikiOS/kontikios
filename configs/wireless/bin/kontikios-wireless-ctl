@@ -1,0 +1,259 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# kontikios-wireless-ctl: Reproducible SDM636/WCN3990 Wi-Fi & Bluetooth
+# bring-up and clean shutdown controller.
+#
+# Handles firmware checks, automatic Bluetooth UART initialization (without
+# manual rebinds), MPSS remoteproc start, QRTR service 69 wait, ath10k_snoc
+# bind/probe, unique MAC assignment, and clean rfkill/unbind/remoteproc stop.
+
+set -eu
+
+SYSFS_ROOT="${KONTIKIOS_SYSFS_ROOT:-/sys}"
+FW_ROOT="${KONTIKIOS_FW_DIR:-/lib/firmware}"
+MAC_TOOL="${KONTIKIOS_MAC_TOOL:-/usr/local/sbin/kontikios-wireless-mac}"
+DRY_RUN="${KONTIKIOS_CTL_DRY_RUN:-0}"
+WAIT_SECS="${KONTIKIOS_WAIT_SECS:-15}"
+
+if [ ! -d "$FW_ROOT" ] && [ -d /usr/lib/firmware ]; then
+    FW_ROOT="/usr/lib/firmware"
+fi
+
+log() {
+    echo "kontikios-wireless-ctl: $*"
+}
+
+sys_write() {
+    path="$1"
+    val="$2"
+    if [ "$DRY_RUN" = "1" ] && [ -n "${KONTIKIOS_CTL_LOG:-}" ]; then
+        printf 'write %s <= %s\n' "$path" "$val" >> "$KONTIKIOS_CTL_LOG"
+    fi
+    printf '%s' "$val" > "$path"
+}
+
+find_mpss_rproc() {
+    for d in "$SYSFS_ROOT"/class/remoteproc/remoteproc*; do
+        [ -d "$d" ] || continue
+        target="$(readlink -f "$d/device" 2>/dev/null || printf '%s' "$d")"
+        case "$target" in
+            *4080000*)
+                printf '%s\n' "$d"
+                return 0
+                ;;
+        esac
+    done
+    if [ -d "$SYSFS_ROOT/class/remoteproc/remoteproc0" ]; then
+        printf '%s\n' "$SYSFS_ROOT/class/remoteproc/remoteproc0"
+        return 0
+    fi
+    return 1
+}
+
+check_firmware() {
+    missing=0
+    for rel in \
+        qca/crbtfw21.tlv \
+        qca/crnv21.bin \
+        qcom/sdm636/onyx/kontiki2/mba.mbn \
+        qcom/sdm636/onyx/kontiki2/modem.mdt \
+        ath10k/WCN3990/hw1.0/board-2.bin \
+        wlanmdsp.mbn
+    do
+        if [ ! -r "$FW_ROOT/$rel" ]; then
+            log "ERROR missing firmware: $FW_ROOT/$rel" >&2
+            missing=1
+        fi
+    done
+    [ "$missing" -eq 0 ] || return 1
+}
+
+bt_needs_reinit() {
+    hci_dir="$SYSFS_ROOT/class/bluetooth/hci0"
+    [ -d "$hci_dir" ] || return 0
+    addr=""
+    [ -r "$hci_dir/address" ] && addr="$(tr 'A-F' 'a-f' < "$hci_dir/address" | tr -d '[:space:]')"
+    case "$addr" in
+        ""|00:00:00:00:00:00|00:00:00:00:5a:ad|39:90:21:64:07:00)
+            return 0
+            ;;
+    esac
+    return 1
+}
+
+init_bluetooth() {
+    qca_drv="$SYSFS_ROOT/bus/serial/drivers/hci_uart_qca"
+    if [ ! -d "$qca_drv" ] && [ "$DRY_RUN" != "1" ] && command -v modprobe >/dev/null 2>&1; then
+        log "loading hci_uart module"
+        modprobe hci_uart || true
+    fi
+
+    if [ -e "$qca_drv/serial0-0" ] && bt_needs_reinit; then
+        log "reinitializing serial0-0 on hci_uart_qca now that /lib/firmware is available"
+        [ -w "$qca_drv/unbind" ] && sys_write "$qca_drv/unbind" "serial0-0"
+        [ "$DRY_RUN" != "1" ] && sleep 0.2 || true
+        [ -w "$qca_drv/bind" ] && sys_write "$qca_drv/bind" "serial0-0"
+    fi
+
+    i=0
+    while [ "$i" -lt "$WAIT_SECS" ]; do
+        [ -d "$SYSFS_ROOT/class/bluetooth/hci0" ] && break
+        [ "$DRY_RUN" = "1" ] && break
+        sleep 1
+        i=$((i + 1))
+    done
+
+    if [ -d "$SYSFS_ROOT/class/bluetooth/hci0" ] && [ -x "$MAC_TOOL" ]; then
+        "$MAC_TOOL" hci0 || log "WARN failed to apply hci0 MAC"
+    else
+        log "WARN hci0 not present after Bluetooth init"
+    fi
+}
+
+wait_qrtr_wlan() {
+    [ "${KONTIKIOS_SKIP_QRTR_WAIT:-0}" = "1" ] && return 0
+    command -v qrtr-lookup >/dev/null 2>&1 || return 0
+
+    i=0
+    while [ "$i" -lt "$WAIT_SECS" ]; do
+        if qrtr-lookup 2>/dev/null | grep -qE '^[[:space:]]*69[[:space:]]'; then
+            log "QRTR WLAN service 69 registered"
+            return 0
+        fi
+        [ "$DRY_RUN" = "1" ] && return 0
+        sleep 1
+        i=$((i + 1))
+    done
+    log "WARN timed out waiting for QRTR WLAN service 69"
+    return 1
+}
+
+init_wifi() {
+    if [ "$DRY_RUN" != "1" ]; then
+        if [ -e /tmp/tqftpserv ] && [ ! -d /tmp/tqftpserv ]; then
+            rm -f /tmp/tqftpserv
+        fi
+        mkdir -p /tmp/tqftpserv
+    fi
+
+    rproc="$(find_mpss_rproc)" || {
+        log "ERROR could not find MPSS remoteproc" >&2
+        return 1
+    }
+
+    state="$(tr -d '[:space:]' < "$rproc/state" 2>/dev/null || true)"
+    if [ "$state" != "running" ]; then
+        log "starting $rproc"
+        sys_write "$rproc/state" "start"
+        i=0
+        while [ "$i" -lt "$WAIT_SECS" ]; do
+            state="$(tr -d '[:space:]' < "$rproc/state" 2>/dev/null || true)"
+            [ "$state" = "running" ] && break
+            [ "$DRY_RUN" = "1" ] && break
+            sleep 1
+            i=$((i + 1))
+        done
+    fi
+
+    wait_qrtr_wlan
+
+    ath_drv="$SYSFS_ROOT/bus/platform/drivers/ath10k_snoc"
+    if [ ! -d "$ath_drv" ] && [ "$DRY_RUN" != "1" ] && command -v modprobe >/dev/null 2>&1; then
+        log "loading ath10k_snoc module"
+        modprobe ath10k_snoc
+    elif [ -d "$ath_drv" ]; then
+        if [ -e "$ath_drv/18800000.wifi" ] && [ ! -d "$SYSFS_ROOT/class/net/wlan0" ]; then
+            log "re-binding 18800000.wifi after MPSS ready"
+            sys_write "$ath_drv/unbind" "18800000.wifi"
+            [ "$DRY_RUN" != "1" ] && sleep 0.2 || true
+            sys_write "$ath_drv/bind" "18800000.wifi"
+        elif [ ! -e "$ath_drv/18800000.wifi" ] && [ -w "$ath_drv/bind" ]; then
+            log "binding 18800000.wifi to ath10k_snoc"
+            sys_write "$ath_drv/bind" "18800000.wifi"
+        fi
+    fi
+
+    i=0
+    while [ "$i" -lt "$WAIT_SECS" ]; do
+        [ -d "$SYSFS_ROOT/class/net/wlan0" ] && break
+        [ "$DRY_RUN" = "1" ] && break
+        sleep 1
+        i=$((i + 1))
+    done
+
+    if [ -d "$SYSFS_ROOT/class/net/wlan0" ] && [ -x "$MAC_TOOL" ]; then
+        "$MAC_TOOL" wlan0 || log "WARN failed to apply wlan0 MAC"
+    else
+        log "WARN wlan0 not present after ath10k_snoc bind"
+    fi
+}
+
+cmd_up() {
+    check_firmware
+    if [ "$DRY_RUN" != "1" ] && command -v rfkill >/dev/null 2>&1; then
+        rfkill unblock wifi bluetooth >/dev/null 2>&1 || true
+    fi
+    init_bluetooth
+    init_wifi
+}
+
+cmd_down() {
+    if [ "$DRY_RUN" != "1" ] && command -v rfkill >/dev/null 2>&1; then
+        rfkill block all >/dev/null 2>&1 || true
+    fi
+
+    ath_drv="$SYSFS_ROOT/bus/platform/drivers/ath10k_snoc"
+    if [ -e "$ath_drv/18800000.wifi" ] && [ -w "$ath_drv/unbind" ]; then
+        log "unbinding 18800000.wifi"
+        sys_write "$ath_drv/unbind" "18800000.wifi"
+    fi
+
+    if [ "$DRY_RUN" != "1" ] && command -v modprobe >/dev/null 2>&1; then
+        for mod in ath10k_snoc hci_uart; do
+            if [ -r "$SYSFS_ROOT/module/$mod/refcnt" ]; then
+                modprobe -r "$mod" >/dev/null 2>&1 || true
+            fi
+        done
+    fi
+
+    if rproc="$(find_mpss_rproc 2>/dev/null)"; then
+        if [ -w "$rproc/coredump" ]; then
+            sys_write "$rproc/coredump" "disabled"
+        fi
+        state="$(tr -d '[:space:]' < "$rproc/state" 2>/dev/null || true)"
+        if [ "$state" = "running" ] && [ -w "$rproc/state" ]; then
+            log "stopping $rproc"
+            sys_write "$rproc/state" "stop"
+        fi
+    fi
+}
+
+cmd_status() {
+    rproc="$(find_mpss_rproc 2>/dev/null || true)"
+    rstate="missing"
+    [ -n "$rproc" ] && [ -r "$rproc/state" ] && rstate="$(tr -d '[:space:]' < "$rproc/state")"
+
+    wstate="absent"
+    if [ -d "$SYSFS_ROOT/class/net/wlan0" ]; then
+        wmac="$(cat "$SYSFS_ROOT/class/net/wlan0/address" 2>/dev/null || echo unknown)"
+        wstate="present ($wmac)"
+    fi
+
+    bstate="absent"
+    if [ -d "$SYSFS_ROOT/class/bluetooth/hci0" ]; then
+        bmac="$(cat "$SYSFS_ROOT/class/bluetooth/hci0/address" 2>/dev/null || echo unknown)"
+        bstate="present ($bmac)"
+    fi
+
+    echo "remoteproc=$rstate wlan0=$wstate hci0=$bstate"
+}
+
+case "${1:-}" in
+    up) cmd_up ;;
+    down) cmd_down ;;
+    status) cmd_status ;;
+    *)
+        echo "Usage: $0 {up|down|status}" >&2
+        exit 2
+        ;;
+esac

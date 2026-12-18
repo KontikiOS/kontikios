@@ -1,0 +1,9 @@
+# /etc/wpa_supplicant/wpa_supplicant-wlan0.conf.example
+# Verified fallback supplicant configuration for KontikiOS WCN3990 (ath10k_snoc).
+# Copy to /etc/wpa_supplicant/wpa_supplicant-wlan0.conf (chmod 600) and append
+# credentials via: wpa_passphrase "<SSID>" "<PASSPHRASE>" >> /etc/wpa_supplicant/wpa_supplicant-wlan0.conf
+
+ctrl_interface=DIR=/run/wpa_supplicant GROUP=netdev
+update_config=1
+country=00
+p2p_disabled=1

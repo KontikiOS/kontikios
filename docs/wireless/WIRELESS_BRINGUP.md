@@ -20,12 +20,12 @@ Related deliverables:
 | Subsystem | Upstream Linux `6.12.0` Status | Comparison with `GlassineOS/linux` (`7.3.0`, Note Air 1) & SDM636/660 Ports | Action for Kon-Tiki 2 |
 |---|---|---|---|
 | **`ath10k_snoc` (`snoc.c`, `qmi.c`, `core.c`)** | Full `qcom,wcn3990-wifi` SNOC, `qcom,no-msa-ready-indicator`, `firmware-name`, and `"mpss"` SSR notifier support | Identical driver binding path (`wifi@18800000`, `anoc2_smmu` SIDs `0x1a00`/`0x1a01`, 12 CE IRQs) | Use upstream `6.12.0` driver unchanged (`CONFIG_ATH10K=y/m`, `CONFIG_ATH10K_SNOC=y/m`) |
-| **`qcom_q6v5_mss` (`remoteproc@4080000`)** | Full SDM630/SDM636/SDM660 `qcom,sdm660-mss-pil` support; `rproc->auto_boot = false` (`qcom_q6v5_mss.c:2001`) | Matches Note Air 1 (`sdm636`), Xperia Nile (`sdm630`), and Xperia Ganges (`sdm636`) | Set per-board `firmware-name` (`mba.mbn`, `modem.mdt`); start via `kontikios-modem-rproc.service` |
+| **`qcom_q6v5_mss` (`remoteproc@4080000`)** | Full SDM630/SDM636/SDM660 `qcom,sdm660-mss-pil` support; `rproc->auto_boot = false` (`qcom_q6v5_mss.c:2001`) | Matches Note Air 1 (`sdm636`), Xperia Nile (`sdm630`), and Xperia Ganges (`sdm636`) | Set per-board `firmware-name` (`mba.mbn`, `modem.mdt`); managed via `kontikios-wireless-radio.service` -> `kontikios-wireless-ctl up\|down` |
 | **QCOM PD Mapper (`qcom_pd_mapper.c`)** | **Gap in `6.12.0`:** matches `qcom,sda660` and `qcom,sdm660`, omitting `qcom,sdm630` and `qcom,sdm636` -> `-ENODEV` | GlassineOS `7.3.0` matches `qcom,sdm630` and `qcom,sdm636` via `sdm630_domains` (no CDSP PD) | **Backport [`0001-soc-qcom-pd-mapper-add-sdm630-sdm636-support.patch`](../../../kernel/tools/boot/patches/0001-soc-qcom-pd-mapper-add-sdm630-sdm636-support.patch)** |
 | **SoC DTS (`sdm630.dtsi`)** | **Gap in `6.12.0`:** defines `wlan_msa_mem@85700000` and `anoc2_smmu` but omits `wifi@18800000` | GlassineOS `sdm630.dtsi` includes `wifi: wifi@18800000` | **Backport [`0002-arm64-dts-qcom-sdm630-add-wcn3990-wifi-node.patch`](../../../kernel/tools/boot/patches/0002-arm64-dts-qcom-sdm630-add-wcn3990-wifi-node.patch)** |
 | **Bluetooth (`hci_qca.c`, `btqca.c`)** | Full `qcom,wcn3990-bt` serdev support (`3.2 Mbps`, Qualcomm IBS sleep, power-on Tx pulse) | Note Air 1 uses identical `blsp2_uart1` (`gpio16..19`) and `vddio`/`vddxo`/`vddrf`/`vddch0` rails | Enable `&blsp2_uart1` + `wcn3990-bt` child in Kon-Tiki 2 wireless DTS (`CONFIG_BT_HCIUART_QCA=y`) |
 | **RPM-SMD Regulators (`qcom_smd-regulator.c`)** | Full `pm660` and `pm660l` LDO/SMPS/BOB support (`allow-set-load` + ramp delays) | Same PM660/PM660L regulator topology as Note Air 1 (`s5`/`l5`/`l6`/`l9`/`l13`/`l19`/`bob`) | Wire exact stock voltage ranges in board DTS; preserve Note Air `pm660_s5`/`l6` DSI warning for future M5 merge |
-| **QRTR / GLINK / SMP2P / RMTFS** | In-kernel `qrtr_ns_init()` (`net/qrtr/ns.c`), `rpmsg_qcom_glink_smem`, `qcom_smp2p`, `qcom_rmtfs_mem` | Equivalent to SDM636 mainline ports; no userspace `qrtr-ns` needed | Enable in `wireless.config`; run `rmtfs` strictly in RAM-backed read-only mode (`rmtfs-ro.service.example`) |
+| **QRTR / GLINK / SMP2P / RMTFS** | In-kernel `qrtr_ns_init()` (`net/qrtr/ns.c`), `rpmsg_qcom_glink_smem`, `qcom_smp2p`, `qcom_rmtfs_mem` | Equivalent to SDM636 mainline ports; no userspace `qrtr-ns` needed | Enable in `wireless.config`; run `rmtfs-ro.service` (`-o /run/rmtfs -s`), `tqftpserv`, and `kontikios-qrtr-diag-sink.service` |
 | **SMMU / IOMMU** | `CONFIG_ARM_SMMU=y`, `CONFIG_ARM_SMMU_QCOM=y`, `CONFIG_QCOM_IOMMU=y` require explicit `CONFIG_IOMMU_SUPPORT=y` | Note Air defconfig enables full IOMMU stack | Explicit `CONFIG_IOMMU_SUPPORT=y` in `wireless.config` (`allnoconfig` would otherwise drop `ARM_SMMU` silently) |
 
 ### 1.2 Why Kon-Tiki 2 Is Well-Aligned with Mainline SDM636 Ports
@@ -78,7 +78,10 @@ Decompiled DTB inspection (`dtc -I dtb -O dts sdm636-onyx-kontiki2-wireless.dtb`
 
 ### 4.1 Supplicant Choice: `iwd` vs. `wpa_supplicant`
 
-For Kon-Tiki 2 (constrained E-Ink tablet running headless/minimal Debian 13 Trixie in early bring-up), **`iwd` is selected as the primary wireless daemon**, with `wpa_supplicant` kept compatible as an alternative fallback:
+For Kon-Tiki 2 (constrained E-Ink tablet running headless/minimal Debian 13 Trixie), **`iwd` is the intended minimal daemon once `CONFIG_CRYPTO_DES=y` is built in, while `wpa_supplicant` (`wpa_supplicant-wlan0.conf.example`) is the `VERIFIED_DEVICE` bring-up fallback**:
+
+- During Run 2 hardware verification (`eb9d6c29...`, built without `CONFIG_CRYPTO_DES`), `iwd` exited `1` at startup because `iwd` 3.x runs an `AF_ALG` cipher self-test requiring `ecb(des)` / `cbc(des3_ede)` even for WPA2-PSK/SAE networks. Switching to `wpa_supplicant` (which runs crypto in userspace OpenSSL) passed WPA2-PSK association, DHCP, DNS, HTTP, and reconnect (`VERIFIED_DEVICE`).
+- Both paths remain supported cleanly: `wireless.config` adds `CONFIG_CRYPTO_DES=y` (`VERIFIED_OFFLINE`) to unblock `iwd`, while `wpa_supplicant` provides a zero-risk proven fallback with minimal extra dependencies if no `AF_ALG` DES support is desired.
 
 | Criterion | `iwd` (`iNet Wireless Daemon`, **Selected**) | `wpa_supplicant` (Legacy Alternative) |
 |---|---|---|
@@ -95,6 +98,8 @@ For Kon-Tiki 2 (constrained E-Ink tablet running headless/minimal Debian 13 Trix
 - **SSH over Wi-Fi (`ssh/sshd_config.d/20-kontikios-wireless.conf`)**: Binds globally with `PasswordAuthentication no`, `PermitRootLogin prohibit-password`, `PubkeyAuthentication yes`, and keepalive (`ClientAliveInterval 30`, `ClientAliveCountMax 3`), allowing seamless transition between USB NCM and Wi-Fi SSH sessions (tested cleanly in Stage 8 USB unplug test).
 - **Bluetooth (`bluetooth/main.conf`)**: Installs `bluez` (`bluetoothd`) configured with `ControllerMode = dual`, `JustWorksRepairing = never`, `GATT Cache = yes`, and **`AutoEnable = false`** so WCN3990 Bluetooth UART/RF stays quiescent at boot until `bluetoothctl power on` or `btmgmt power on`.
 - **RFKILL & Wi-Fi Power Save (`udev/90-wcn3990-pm.rules`)**: Kernel `CONFIG_RFKILL=y/m` provides standard soft-block switches (`rfkill block wifi` / `rfkill block bluetooth`). Upon `wlan*` `add`, udev executes `/usr/sbin/iw dev $name set power_save on`, complementing `CONFIG_CFG80211_DEFAULT_PS=y` and `CONFIG_WQ_POWER_EFFICIENT_DEFAULT=y`.
-- **Modem Remoteproc & Safe RMTFS (`systemd/system/`)**:
-  - `kontikios-modem-rproc.service` triggers `echo start > /sys/class/remoteproc/remoteproc*/state` once `/lib/firmware/qcom/sdm636/onyx/kontiki2/{mba.mbn,modem.mdt}` are available.
-  - `rmtfs-ro.service.example` demonstrates strictly RAM-backed `-r /run/rmtfs` invocation; writable eMMC `modemst*`/`fsg`/`fsc` access remains forbidden during bring-up.
+- **QRTR, Modem Remoteproc & Safe RMTFS (`systemd/system/` & `bin/`)**:
+  - `rmtfs-ro.service` prepares empty RAM-backed `/run/rmtfs/modem_{fs1,fs2,fsg,fsc}` and invokes `/usr/bin/rmtfs -o /run/rmtfs -s`; stock `rmtfs.service` (which scans eMMC `-P`) must stay masked.
+  - `tqftpserv.service.d/10-kontikios.conf` guarantees `/tmp/tqftpserv` exists as a directory so `tqftpserv` serves `/lib/firmware/wlanmdsp.mbn`.
+  - `kontikios-qrtr-diag-sink.service` keeps MPSS `diag` task fed (`0x1001:0,2,4`) to prevent `Task starvation: diag` watchdog crashes.
+  - `kontikios-wireless-radio.service` invokes `kontikios-wireless-ctl up|down` to handle BT `hci_uart_qca` init/rebind, MPSS start, QRTR service `69` wait, `ath10k_snoc` probe/rebind, deterministic LAA MAC assignment (`kontikios-wireless-mac` via `soc0/serial_number`), and clean `rfkill` -> `unbind` -> `remoteproc` shutdown.
