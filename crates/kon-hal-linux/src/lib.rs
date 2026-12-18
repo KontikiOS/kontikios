@@ -30,8 +30,9 @@ pub mod error;
 pub mod frontlight;
 pub mod input;
 pub mod power;
+pub mod power_monitor;
 
-pub use battery::{BatteryReading, ChargeStatus, SysfsBattery};
+pub use battery::{BatteryReading, ChargeStatus, SupplyHealth, SysfsBattery};
 pub use display::{
     BlockedDrmBackend, CommitRecord, DrmBackend, DrmBuffer, DrmCapabilities, DrmDisplay, DrmState,
     MockDrmBackend,
@@ -43,3 +44,8 @@ pub use input::{
     LinuxInputEvent, Orientation, RawEvent, TouchConfig, TouchDecoder,
 };
 pub use power::{LinuxPower, PowerCapabilities, SuspendSupport};
+pub use power_monitor::{
+    read_hwmon_device, HwmonDevice, HwmonSensor, HwmonSensorKind, PowerMonitor,
+    PowerMonitorSnapshot, RtcReading, SysfsCharger, SysfsHwmon, SysfsRtc, UsbSupplyReading,
+    UsbSupplyType,
+};
