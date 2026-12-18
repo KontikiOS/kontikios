@@ -240,9 +240,15 @@ class WirelessIntegrationTests(unittest.TestCase):
 
         radio = (SYSTEMD_DIR / "kontikios-wireless-radio.service").read_text()
         self.assertIn("Requires=rmtfs-ro.service tqftpserv.service kontikios-qrtr-diag-sink.service", radio)
-        self.assertIn("Before=bluetooth.service iwd.service wpa_supplicant@wlan0.service network-pre.target", radio)
+        self.assertIn("Before=bluetooth.service iwd.service wpa_supplicant@wlan0.service", radio)
+        self.assertNotIn("network-pre.target", radio)
+        self.assertIn("TimeoutStartSec=45", radio)
         self.assertIn("ExecStart=/usr/local/sbin/kontikios-wireless-ctl up", radio)
         self.assertIn("ExecStop=/usr/local/sbin/kontikios-wireless-ctl down", radio)
+
+        iwd_dropin = (SYSTEMD_DIR / "iwd.service.d" / "10-kontikios.conf").read_text()
+        self.assertIn("Before=\n", iwd_dropin)
+        self.assertIn("After=kontikios-wireless-radio.service", iwd_dropin)
 
         modprobe = (WIRELESS_DIR / "modprobe.d" / "ath10k-kontiki2.conf").read_text()
         self.assertIn("blacklist ath10k_snoc", modprobe)

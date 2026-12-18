@@ -80,7 +80,7 @@ bt_needs_reinit() {
     if [ -n "${KONTIKIOS_BTMGMT_INFO_FILE:-}" ] && [ -r "$KONTIKIOS_BTMGMT_INFO_FILE" ]; then
         info="$(cat "$KONTIKIOS_BTMGMT_INFO_FILE")"
     elif command -v btmgmt >/dev/null 2>&1; then
-        info="$(btmgmt --index 0 info 2>/dev/null || true)"
+        info="$(timeout 5 btmgmt --index 0 info 2>/dev/null || true)"
     fi
 
     if [ -n "$info" ]; then
@@ -289,7 +289,7 @@ cmd_status() {
     if [ -d "$SYSFS_ROOT/class/bluetooth/hci0" ]; then
         bmac=""
         if command -v btmgmt >/dev/null 2>&1; then
-            bmac="$(btmgmt --index 0 info 2>/dev/null | awk '/^[[:space:]]*addr /{print $2; exit}' || true)"
+            bmac="$(timeout 5 btmgmt --index 0 info 2>/dev/null | awk '/^[[:space:]]*addr /{print $2; exit}' || true)"
         elif [ -r "$SYSFS_ROOT/class/bluetooth/hci0/address" ]; then
             bmac="$(cat "$SYSFS_ROOT/class/bluetooth/hci0/address" 2>/dev/null || true)"
         fi

@@ -124,7 +124,7 @@ handle_hci() {
     if [ -n "${KONTIKIOS_BTMGMT_INFO_FILE:-}" ] && [ -r "$KONTIKIOS_BTMGMT_INFO_FILE" ]; then
         info="$(cat "$KONTIKIOS_BTMGMT_INFO_FILE")"
     elif command -v btmgmt >/dev/null 2>&1; then
-        info="$(btmgmt --index "$idx" info 2>/dev/null || true)"
+        info="$(timeout 5 btmgmt --index "$idx" info 2>/dev/null || true)"
     fi
 
     cur=""
@@ -155,8 +155,8 @@ handle_hci() {
     fi
 
     if command -v btmgmt >/dev/null 2>&1; then
-        btmgmt --index "$idx" power off >/dev/null 2>&1 || true
-        btmgmt --index "$idx" public-addr "$mac" >/dev/null
+        timeout 5 btmgmt --index "$idx" power off >/dev/null 2>&1 || true
+        timeout 5 btmgmt --index "$idx" public-addr "$mac" >/dev/null
     fi
     echo "$hci set $mac"
 }
