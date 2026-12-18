@@ -116,7 +116,7 @@ class WirelessIntegrationTests(unittest.TestCase):
             "qca/crnv21.bin",
             "qcom/sdm636/onyx/kontiki2/mba.mbn",
             "qcom/sdm636/onyx/kontiki2/modem.mdt",
-            "ath10k/WCN3990/hw1.0/board-2.bin",
+            "ath10k/WCN3990/hw1.0/onyx_kontiki2/board-2.bin",
             "wlanmdsp.mbn",
         ):
             p = fw / rel
@@ -174,6 +174,11 @@ class WirelessIntegrationTests(unittest.TestCase):
             root = pathlib.Path(td)
             sysfs, log_file, env = self._populate_mock_ctl_env(root)
 
+            # Simulate unpatched BT ROM version 8 -> triggers serial0-0 reinit even if address is non-zero
+            btmgmt_file = root / "btmgmt_ctl.txt"
+            btmgmt_file.write_text("hci0:\tPrimary controller\n\taddr 02:11:22:33:44:55 version 8 manufacturer 29 class 0x000000\n")
+            env["KONTIKIOS_BTMGMT_INFO_FILE"] = str(btmgmt_file)
+
             res_up = subprocess.run([str(ctl), "up"], env=env, check=True, capture_output=True, text=True)
             self.assertIn("reinitializing serial0-0", res_up.stdout)
             lines = log_file.read_text().splitlines()
@@ -186,8 +191,9 @@ class WirelessIntegrationTests(unittest.TestCase):
             ]
             self.assertEqual(lines, expected)
 
-            # Simulate already initialized state -> no redundant rebinds/starts
+            # Simulate already initialized state (BT version 9 + valid MAC) -> no redundant rebinds/starts
             log_file.unlink()
+            btmgmt_file.write_text("hci0:\tPrimary controller\n\taddr 02:11:22:33:44:55 version 9 manufacturer 29 class 0x000000\n")
             (sysfs / "class" / "bluetooth" / "hci0" / "address").write_text("02:11:22:33:44:55\n")
             (sysfs / "class" / "net" / "wlan0").mkdir(parents=True)
             (sysfs / "class" / "net" / "wlan0" / "addr_assign_type").write_text("0\n")

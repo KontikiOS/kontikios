@@ -57,7 +57,6 @@ check_firmware() {
         qca/crnv21.bin \
         qcom/sdm636/onyx/kontiki2/mba.mbn \
         qcom/sdm636/onyx/kontiki2/modem.mdt \
-        ath10k/WCN3990/hw1.0/board-2.bin \
         wlanmdsp.mbn
     do
         if [ ! -r "$FW_ROOT/$rel" ]; then
@@ -65,14 +64,38 @@ check_firmware() {
             missing=1
         fi
     done
+    if [ ! -r "$FW_ROOT/ath10k/WCN3990/hw1.0/onyx_kontiki2/board-2.bin" ] && \
+       [ ! -r "$FW_ROOT/ath10k/WCN3990/hw1.0/board-2.bin" ]; then
+        log "ERROR missing firmware: $FW_ROOT/ath10k/WCN3990/hw1.0/onyx_kontiki2/board-2.bin" >&2
+        missing=1
+    fi
     [ "$missing" -eq 0 ] || return 1
 }
 
 bt_needs_reinit() {
     hci_dir="$SYSFS_ROOT/class/bluetooth/hci0"
     [ -d "$hci_dir" ] || return 0
-    addr=""
-    [ -r "$hci_dir/address" ] && addr="$(tr 'A-F' 'a-f' < "$hci_dir/address" | tr -d '[:space:]')"
+
+    info=""
+    if [ -n "${KONTIKIOS_BTMGMT_INFO_FILE:-}" ] && [ -r "$KONTIKIOS_BTMGMT_INFO_FILE" ]; then
+        info="$(cat "$KONTIKIOS_BTMGMT_INFO_FILE")"
+    elif command -v btmgmt >/dev/null 2>&1; then
+        info="$(btmgmt --index 0 info 2>/dev/null || true)"
+    fi
+
+    if [ -n "$info" ]; then
+        ver="$(printf '%s\n' "$info" | awk '/^[[:space:]]*addr /{for(i=1;i<=NF;i++) if($i=="version"){print $(i+1); exit}}')"
+        addr="$(printf '%s\n' "$info" | awk '/^[[:space:]]*addr /{print $2; exit}' | tr 'A-F' 'a-f')"
+        # Unpatched WCN3990 ROM bootloader reports HCI version 8 instead of 9 (BT 5.0)
+        if [ -n "$ver" ] && [ "$ver" -lt 9 ] 2>/dev/null; then
+            return 0
+        fi
+    elif [ -r "$hci_dir/address" ]; then
+        addr="$(tr 'A-F' 'a-f' < "$hci_dir/address" | tr -d '[:space:]')"
+    else
+        return 0
+    fi
+
     case "$addr" in
         ""|00:00:00:00:00:00|00:00:00:00:5a:ad|39:90:21:64:07:00)
             return 0
@@ -264,8 +287,13 @@ cmd_status() {
 
     bstate="absent"
     if [ -d "$SYSFS_ROOT/class/bluetooth/hci0" ]; then
-        bmac="$(cat "$SYSFS_ROOT/class/bluetooth/hci0/address" 2>/dev/null || echo unknown)"
-        bstate="present ($bmac)"
+        bmac=""
+        if command -v btmgmt >/dev/null 2>&1; then
+            bmac="$(btmgmt --index 0 info 2>/dev/null | awk '/^[[:space:]]*addr /{print $2; exit}' || true)"
+        elif [ -r "$SYSFS_ROOT/class/bluetooth/hci0/address" ]; then
+            bmac="$(cat "$SYSFS_ROOT/class/bluetooth/hci0/address" 2>/dev/null || true)"
+        fi
+        bstate="present (${bmac:-unknown})"
     fi
 
     echo "remoteproc=$rstate wlan0=$wstate hci0=$bstate"
