@@ -199,7 +199,7 @@ cmd_up() {
 
 cmd_down() {
     if [ "$DRY_RUN" != "1" ] && command -v rfkill >/dev/null 2>&1; then
-        rfkill block all >/dev/null 2>&1 || true
+        rfkill block wifi bluetooth >/dev/null 2>&1 || true
     fi
 
     ath_drv="$SYSFS_ROOT/bus/platform/drivers/ath10k_snoc"

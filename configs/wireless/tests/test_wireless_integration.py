@@ -59,6 +59,7 @@ class WirelessIntegrationTests(unittest.TestCase):
             (sysfs / "class" / "net" / "wlan0" / "addr_assign_type").write_text("1\n")
             out_w = subprocess.check_output([str(mac_tool), "wlan0"], env=env, text=True).strip()
             self.assertTrue(out_w.startswith("wlan0 derived "), out_w)
+            self.assertNotIn("12345678", out_w)
             w_mac = out_w.split()[-1]
             self.assertEqual(int(w_mac.split(":")[0], 16) & 0x03, 0x02)
 
@@ -240,6 +241,14 @@ class WirelessIntegrationTests(unittest.TestCase):
         modprobe = (WIRELESS_DIR / "modprobe.d" / "ath10k-kontiki2.conf").read_text()
         self.assertIn("blacklist ath10k_snoc", modprobe)
         self.assertIn("blacklist hci_uart", modprobe)
+
+        iwd_conf = (WIRELESS_DIR / "iwd" / "main.conf").read_text()
+        self.assertIn("AddressRandomization=disabled", iwd_conf)
+        self.assertNotIn("AddressRandomization=once", iwd_conf)
+
+        ctl_src = (BIN_DIR / "kontikios-wireless-ctl").read_text()
+        self.assertIn("rfkill block wifi bluetooth", ctl_src)
+        self.assertNotIn("rfkill block all", ctl_src)
 
 
 if __name__ == "__main__":
