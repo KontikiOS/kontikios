@@ -20,7 +20,11 @@ if [ ! -d "$FW_ROOT" ] && [ -d /usr/lib/firmware ]; then
 fi
 
 log() {
-    echo "kontikios-wireless-ctl: $*"
+    msg="kontikios-wireless-ctl: $*"
+    printf '%s\n' "$msg" >&2
+    if [ "$DRY_RUN" != "1" ] && [ -d /run ]; then
+        printf '%s %s\n' "$(date +%H:%M:%S 2>/dev/null || echo --)" "$msg" >> /run/kontikios-wireless-ctl.log 2>/dev/null || true
+    fi
 }
 
 sys_write() {
@@ -139,7 +143,7 @@ wait_qrtr_host_services() {
 
     i=0
     while [ "$i" -lt "$WAIT_SECS" ]; do
-        qout="$(qrtr-lookup 2>/dev/null || true)"
+        qout="$(timeout 3 qrtr-lookup 2>/dev/null || true)"
         if printf '%s\n' "$qout" | grep -qE '^[[:space:]]*14[[:space:]]' && \
            printf '%s\n' "$qout" | grep -qE '^[[:space:]]*4096[[:space:]]' && \
            printf '%s\n' "$qout" | grep -qE '^[[:space:]]*4097[[:space:]]'; then
@@ -160,7 +164,7 @@ wait_qrtr_wlan() {
 
     i=0
     while [ "$i" -lt "$WAIT_SECS" ]; do
-        if qrtr-lookup 2>/dev/null | grep -qE '^[[:space:]]*69[[:space:]]'; then
+        if timeout 3 qrtr-lookup 2>/dev/null | grep -qE '^[[:space:]]*69[[:space:]]'; then
             log "QRTR WLAN service 69 registered"
             return 0
         fi
@@ -201,7 +205,9 @@ init_wifi() {
         done
     fi
 
-    wait_qrtr_wlan
+    # Wait briefly for QRTR WLAN service 69, then still bind ath10k_snoc so
+    # QMI notifier can complete wlan_pd handshake (matches Run 2 bring-up).
+    wait_qrtr_wlan || log "proceeding to bind ath10k_snoc for QMI notifier"
 
     ath_drv="$SYSFS_ROOT/bus/platform/drivers/ath10k_snoc"
     if [ ! -d "$ath_drv" ] && [ "$DRY_RUN" != "1" ] && command -v modprobe >/dev/null 2>&1; then
@@ -235,12 +241,18 @@ init_wifi() {
 }
 
 cmd_up() {
+    log "up: checking firmware"
     check_firmware
     if [ "$DRY_RUN" != "1" ] && command -v rfkill >/dev/null 2>&1; then
-        rfkill unblock wifi bluetooth >/dev/null 2>&1 || true
+        log "up: rfkill unblock wifi bluetooth"
+        timeout 3 rfkill unblock wifi >/dev/null 2>&1 || true
+        timeout 3 rfkill unblock bluetooth >/dev/null 2>&1 || true
     fi
+    log "up: init_bluetooth"
     init_bluetooth
+    log "up: init_wifi"
     init_wifi
+    log "up: done"
 }
 
 cmd_down() {

@@ -180,7 +180,7 @@ class WirelessIntegrationTests(unittest.TestCase):
             env["KONTIKIOS_BTMGMT_INFO_FILE"] = str(btmgmt_file)
 
             res_up = subprocess.run([str(ctl), "up"], env=env, check=True, capture_output=True, text=True)
-            self.assertIn("reinitializing serial0-0", res_up.stdout)
+            self.assertIn("reinitializing serial0-0", res_up.stderr)
             lines = log_file.read_text().splitlines()
             expected = [
                 f"write {sysfs}/bus/serial/drivers/hci_uart_qca/unbind <= serial0-0",
@@ -242,7 +242,7 @@ class WirelessIntegrationTests(unittest.TestCase):
         self.assertIn("Requires=rmtfs-ro.service tqftpserv.service kontikios-qrtr-diag-sink.service", radio)
         self.assertIn("Before=bluetooth.service iwd.service wpa_supplicant@wlan0.service", radio)
         self.assertNotIn("network-pre.target", radio)
-        self.assertIn("TimeoutStartSec=45", radio)
+        self.assertIn("TimeoutStartSec=90", radio)
         self.assertIn("ExecStart=/usr/local/sbin/kontikios-wireless-ctl up", radio)
         self.assertIn("ExecStop=/usr/local/sbin/kontikios-wireless-ctl down", radio)
 

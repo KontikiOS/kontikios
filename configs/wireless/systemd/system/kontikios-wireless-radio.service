@@ -12,7 +12,7 @@ ConditionPathExists=/lib/firmware/qcom/sdm636/onyx/kontiki2/modem.mdt
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-TimeoutStartSec=45
+TimeoutStartSec=90
 TimeoutStopSec=30
 ExecStart=/usr/local/sbin/kontikios-wireless-ctl up
 ExecStop=/usr/local/sbin/kontikios-wireless-ctl down
