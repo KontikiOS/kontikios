@@ -25,12 +25,44 @@ pub enum ChargeStatus {
 }
 
 impl ChargeStatus {
-    fn from_sysfs(text: &str) -> Self {
+    pub(crate) fn from_sysfs(text: &str) -> Self {
         match text.trim() {
             "Charging" => Self::Charging,
             "Discharging" => Self::Discharging,
             "Full" => Self::Full,
             "Not charging" => Self::NotCharging,
+            _ => Self::Unknown,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SupplyHealth {
+    Good,
+    Overheat,
+    Dead,
+    Overvoltage,
+    UnspecFailure,
+    Cold,
+    Warm,
+    Cool,
+    Hot,
+    #[default]
+    Unknown,
+}
+
+impl SupplyHealth {
+    pub fn from_sysfs(text: &str) -> Self {
+        match text.trim() {
+            "Good" => Self::Good,
+            "Overheat" => Self::Overheat,
+            "Dead" => Self::Dead,
+            "Over voltage" => Self::Overvoltage,
+            "Unspecified failure" => Self::UnspecFailure,
+            "Cold" => Self::Cold,
+            "Warm" => Self::Warm,
+            "Cool" => Self::Cool,
+            "Hot" => Self::Hot,
             _ => Self::Unknown,
         }
     }
@@ -43,13 +75,32 @@ impl ChargeStatus {
 pub struct BatteryReading {
     pub percent: Option<u8>,
     pub status: ChargeStatus,
+    pub health: SupplyHealth,
+    pub present: Option<bool>,
+    pub technology: Option<String>,
     /// `voltage_now` converted µV → mV (truncated).
     pub voltage_mv: Option<i64>,
+    /// `voltage_min_design` converted µV → mV (truncated).
+    pub voltage_min_design_mv: Option<i64>,
+    /// `voltage_max_design` converted µV → mV (truncated).
+    pub voltage_max_design_mv: Option<i64>,
     /// `current_now` in µA, sign preserved as reported. Interpretation of
     /// the sign is **not** defined here.
     pub current_microamp: Option<i64>,
+    /// `charge_now` in µAh (if exposed by fuel gauge).
+    pub charge_now_uah: Option<i64>,
+    /// `charge_full` in µAh (if exposed by fuel gauge).
+    pub charge_full_uah: Option<i64>,
+    /// `charge_full_design` in µAh.
+    pub charge_full_design_uah: Option<i64>,
     /// `temp` in tenths of a degree Celsius.
     pub temperature_deci_c: Option<i32>,
+    /// `false` when `temp` reports the open-circuit sentinel (`<= -400` deci-°C).
+    pub temp_sensor_valid: Option<bool>,
+    pub temp_min_deci_c: Option<i32>,
+    pub temp_max_deci_c: Option<i32>,
+    pub temp_alert_min_deci_c: Option<i32>,
+    pub temp_alert_max_deci_c: Option<i32>,
     pub stale: bool,
 }
 
@@ -178,14 +229,34 @@ fn read_battery_dir(dir: &Path) -> std::io::Result<BatteryReading> {
             "no battery attributes readable",
         ));
     }
+    let temperature_deci_c = parse::<i32>(dir, "temp");
+    let temp_sensor_valid = temperature_deci_c.map(|t| t > -400);
+    let present = parse::<i32>(dir, "present").map(|v| v != 0);
+    let technology = read_trim(&dir.join("technology")).filter(|s| !s.is_empty());
+    let health = read_trim(&dir.join("health"))
+        .map(|s| SupplyHealth::from_sysfs(&s))
+        .unwrap_or_default();
     Ok(BatteryReading {
         percent,
         status: status_text
             .map(|s| ChargeStatus::from_sysfs(&s))
             .unwrap_or_default(),
+        health,
+        present,
+        technology,
         voltage_mv,
+        voltage_min_design_mv: parse::<i64>(dir, "voltage_min_design").map(|uv| uv / 1000),
+        voltage_max_design_mv: parse::<i64>(dir, "voltage_max_design").map(|uv| uv / 1000),
         current_microamp: parse::<i64>(dir, "current_now"),
-        temperature_deci_c: parse::<i32>(dir, "temp"),
+        charge_now_uah: parse::<i64>(dir, "charge_now"),
+        charge_full_uah: parse::<i64>(dir, "charge_full"),
+        charge_full_design_uah: parse::<i64>(dir, "charge_full_design"),
+        temperature_deci_c,
+        temp_sensor_valid,
+        temp_min_deci_c: parse::<i32>(dir, "temp_min"),
+        temp_max_deci_c: parse::<i32>(dir, "temp_max"),
+        temp_alert_min_deci_c: parse::<i32>(dir, "temp_alert_min"),
+        temp_alert_max_deci_c: parse::<i32>(dir, "temp_alert_max"),
         stale: false,
     })
 }
@@ -335,6 +406,47 @@ mod tests {
         assert_eq!(bat.reading().percent, Some(100));
         assert_eq!(bat.reading().status, ChargeStatus::NotCharging);
         assert_eq!(bat.info().state, BatteryState::Discharging); // documented lossy mapping
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn reads_extended_kontiki2_fuel_gauge_and_detects_open_therm() {
+        let root = tempdir("ext");
+        battery(
+            &root,
+            "qcom-battery",
+            &[
+                ("capacity", "100\n"),
+                ("status", "Charging\n"),
+                ("health", "Good\n"),
+                ("present", "1\n"),
+                ("technology", "Li-ion\n"),
+                ("voltage_now", "4308094\n"),
+                ("voltage_min_design", "3300000\n"),
+                ("voltage_max_design", "4350000\n"),
+                ("current_now", "3417\n"),
+                ("charge_full_design", "3150000\n"),
+                ("charge_now", "not_a_number\n"),
+                ("temp", "-400\n"),
+                ("temp_min", "0\n"),
+                ("temp_max", "450\n"),
+            ],
+        );
+        let bat = SysfsBattery::discover(&root).unwrap();
+        let r = bat.reading();
+        assert_eq!(r.health, SupplyHealth::Good);
+        assert_eq!(r.present, Some(true));
+        assert_eq!(r.technology.as_deref(), Some("Li-ion"));
+        assert_eq!(r.voltage_mv, Some(4308));
+        assert_eq!(r.voltage_min_design_mv, Some(3300));
+        assert_eq!(r.voltage_max_design_mv, Some(4350));
+        assert_eq!(r.current_microamp, Some(3417));
+        assert_eq!(r.charge_full_design_uah, Some(3_150_000));
+        assert_eq!(r.charge_now_uah, None); // corrupted attr stays None
+        assert_eq!(r.temperature_deci_c, Some(-400));
+        assert_eq!(r.temp_sensor_valid, Some(false)); // -40.0 C open sentinel
+        assert_eq!(r.temp_min_deci_c, Some(0));
+        assert_eq!(r.temp_max_deci_c, Some(450));
         let _ = std::fs::remove_dir_all(&root);
     }
 }
