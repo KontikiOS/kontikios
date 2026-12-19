@@ -1,0 +1,197 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# kontikios-wireless-mac: Preserve valid factory MACs or apply deterministic
+# unique locally-administered MAC addresses (LAA) for wlan0 and hci0.
+#
+# Never commits or exposes hardware serials; derives distinct LAA MACs per role
+# from /sys/devices/soc0/serial_number (fallback /etc/machine-id) via SHA-256.
+
+set -eu
+
+SYSFS_ROOT="${KONTIKIOS_SYSFS_ROOT:-/sys}"
+STATE_DIR="${KONTIKIOS_STATE_DIR:-/var/lib/kontikios/wireless}"
+ETC_DIR="${KONTIKIOS_ETC_DIR:-/etc}"
+DRY_RUN="${KONTIKIOS_MAC_DRY_RUN:-0}"
+PRINT_ONLY=0
+
+usage() {
+    echo "Usage: $0 [--print-only] <wlan0|hci0|iface>" >&2
+    exit 2
+}
+
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --print-only)
+            PRINT_ONLY=1
+            shift
+            ;;
+        -h|--help)
+            usage
+            ;;
+        *)
+            TARGET="$1"
+            shift
+            ;;
+    esac
+done
+
+[ -n "${TARGET:-}" ] || usage
+
+normalize_mac() {
+    printf '%s\n' "$1" | tr 'A-F' 'a-f' | tr -d '[:space:]'
+}
+
+is_valid_unicast_mac() {
+    mac="$(normalize_mac "$1")"
+    case "$mac" in
+        [0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]) ;;
+        *) return 1 ;;
+    esac
+    case "$mac" in
+        00:00:00:00:00:00|ff:ff:ff:ff:ff:ff|00:00:00:00:5a:ad|39:90:21:64:07:00|00:0a:f5:89:89:*)
+            return 1
+            ;;
+    esac
+    b0="${mac%%:*}"
+    # Reject multicast addresses (LSB of first octet == 1)
+    [ $((0x$b0 & 1)) -eq 0 ] || return 1
+    return 0
+}
+
+get_seed() {
+    if [ -n "${KONTIKIOS_MAC_SEED:-}" ]; then
+        printf '%s\n' "$KONTIKIOS_MAC_SEED"
+        return 0
+    fi
+    soc_serial="$SYSFS_ROOT/devices/soc0/serial_number"
+    if [ -r "$soc_serial" ]; then
+        val="$(tr -d '[:space:]' < "$soc_serial" || true)"
+        if [ -n "$val" ] && [ "$val" != "0" ]; then
+            printf 'soc:%s\n' "$val"
+            return 0
+        fi
+    fi
+    mid="$ETC_DIR/machine-id"
+    if [ -r "$mid" ]; then
+        val="$(tr -d '[:space:]' < "$mid" || true)"
+        if [ -n "$val" ]; then
+            printf 'mid:%s\n' "$val"
+            return 0
+        fi
+    fi
+    echo "kontikios-wireless-mac: no unique device seed (soc0/serial_number or machine-id)" >&2
+    return 1
+}
+
+derive_laa_mac() {
+    role="$1"
+    state_file="$STATE_DIR/$role.mac"
+    if [ -r "$state_file" ]; then
+        cached="$(normalize_mac "$(cat "$state_file" 2>/dev/null || true)")"
+        if is_valid_unicast_mac "$cached"; then
+            printf '%s\n' "$cached"
+            return 0
+        fi
+    fi
+
+    seed="$(get_seed)"
+    digest="$(printf '%s:%s\n' "$seed" "kontikios-$role" | sha256sum | awk '{print $1}')"
+    h0="${digest%${digest#??}}"; rest="${digest#??}"
+    h1="${rest%${rest#??}}"; rest="${rest#??}"
+    h2="${rest%${rest#??}}"; rest="${rest#??}"
+    h3="${rest%${rest#??}}"; rest="${rest#??}"
+    h4="${rest%${rest#??}}"; rest="${rest#??}"
+    h5="${rest%${rest#??}}"
+
+    # Locally-administered (bit 1 = 1), unicast (bit 0 = 0)
+    b0="$(printf '%02x' $(( (0x$h0 & 0xfc) | 0x02 )))"
+    mac="$b0:$h1:$h2:$h3:$h4:$h5"
+
+    if mkdir -p "$STATE_DIR" 2>/dev/null && [ -w "$STATE_DIR" ]; then
+        tmp="$STATE_DIR/.$role.mac.$$"
+        if printf '%s\n' "$mac" > "$tmp" 2>/dev/null; then
+            mv -f "$tmp" "$state_file" 2>/dev/null || rm -f "$tmp"
+        fi
+    fi
+
+    printf '%s\n' "$mac"
+}
+
+handle_hci() {
+    hci="$1"
+    idx="${hci#hci}"
+    info=""
+    if [ -n "${KONTIKIOS_BTMGMT_INFO_FILE:-}" ] && [ -r "$KONTIKIOS_BTMGMT_INFO_FILE" ]; then
+        info="$(cat "$KONTIKIOS_BTMGMT_INFO_FILE")"
+    elif command -v btmgmt >/dev/null 2>&1; then
+        info="$(timeout 5 btmgmt --index "$idx" info 2>/dev/null || true)"
+    fi
+
+    cur=""
+    if [ -n "$info" ]; then
+        cur="$(printf '%s\n' "$info" | awk '/^[[:space:]]*addr /{print $2; exit}')"
+    elif [ -r "$SYSFS_ROOT/class/bluetooth/$hci/address" ]; then
+        cur="$(cat "$SYSFS_ROOT/class/bluetooth/$hci/address" 2>/dev/null || true)"
+    fi
+    cur="$(normalize_mac "$cur")"
+
+    needs_addr=0
+    if printf '%s\n' "$info" | grep -qE 'missing options:.*public-address'; then
+        needs_addr=1
+    fi
+    if ! is_valid_unicast_mac "$cur"; then
+        needs_addr=1
+    fi
+
+    if [ "$needs_addr" -eq 0 ]; then
+        echo "$hci preserve $cur"
+        return 0
+    fi
+
+    mac="$(derive_laa_mac "$hci")"
+    if [ "$PRINT_ONLY" -eq 1 ] || [ "$DRY_RUN" = "1" ]; then
+        echo "$hci derived $mac"
+        return 0
+    fi
+
+    if command -v btmgmt >/dev/null 2>&1; then
+        timeout 5 btmgmt --index "$idx" power off >/dev/null 2>&1 || true
+        timeout 5 btmgmt --index "$idx" public-addr "$mac" >/dev/null
+    fi
+    echo "$hci set $mac"
+}
+
+handle_net() {
+    iface="$1"
+    addr_file="$SYSFS_ROOT/class/net/$iface/address"
+    type_file="$SYSFS_ROOT/class/net/$iface/addr_assign_type"
+    cur=""
+    assign_type=""
+    [ -r "$addr_file" ] && cur="$(normalize_mac "$(cat "$addr_file" 2>/dev/null || true)")"
+    [ -r "$type_file" ] && assign_type="$(tr -d '[:space:]' < "$type_file" 2>/dev/null || true)"
+
+    if [ "$assign_type" = "0" ] && is_valid_unicast_mac "$cur"; then
+        echo "$iface preserve $cur"
+        return 0
+    fi
+
+    mac="$(derive_laa_mac "$iface")"
+    if [ "$PRINT_ONLY" -eq 1 ] || [ "$DRY_RUN" = "1" ]; then
+        echo "$iface derived $mac"
+        return 0
+    fi
+
+    if [ -e "$SYSFS_ROOT/class/net/$iface" ] && command -v ip >/dev/null 2>&1; then
+        ip link set dev "$iface" address "$mac"
+    fi
+    echo "$iface set $mac"
+}
+
+case "$TARGET" in
+    hci[0-9]*)
+        handle_hci "$TARGET"
+        ;;
+    *)
+        handle_net "$TARGET"
+        ;;
+esac

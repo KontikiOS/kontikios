@@ -1,0 +1,21 @@
+# /etc/systemd/system/kontikios-wireless-radio.service
+# Ordered bring-up and clean shutdown for WCN3990 Wi-Fi (ath10k_snoc via MPSS)
+# and Bluetooth (hci_uart_qca) on Onyx BOOX Kon-Tiki 2.
+
+[Unit]
+Description=KontikiOS WCN3990 Wi-Fi and Bluetooth Bring-Up Controller
+Requires=rmtfs-ro.service tqftpserv.service kontikios-qrtr-diag-sink.service
+After=rmtfs-ro.service tqftpserv.service kontikios-qrtr-diag-sink.service systemd-udevd.service
+Before=bluetooth.service iwd.service wpa_supplicant@wlan0.service
+ConditionPathExists=/lib/firmware/qcom/sdm636/onyx/kontiki2/modem.mdt
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+TimeoutStartSec=90
+TimeoutStopSec=30
+ExecStart=/usr/local/sbin/kontikios-wireless-ctl up
+ExecStop=/usr/local/sbin/kontikios-wireless-ctl down
+
+[Install]
+WantedBy=multi-user.target

@@ -69,7 +69,7 @@
 - **Failure Criteria:** `SIOCSIFFLAGS` error, empty scan in range of known APs (indicates wrong BDF/RF rail/antenna config), or firmware crash dump on scan.
 
 ### Stage 5 — WPA2 / WPA3-SAE Association
-- **Dependencies:** Stage 4; `iwd` (`configs/wireless/iwd/main.conf`); kernel crypto (`AES`, `CCM`, `GCM`, `CMAC`, `SHA256`, `CRYPTO_USER_API_*`, `KEY_DH_OPERATIONS`).
+- **Dependencies:** Stage 4; `iwd` (`configs/wireless/iwd/main.conf`, requires `CONFIG_CRYPTO_DES=y`) or hardware-verified fallback `wpa_supplicant` (`configs/wireless/wpa_supplicant/wpa_supplicant-wlan0.conf.example`); kernel crypto (`AES`, `CCM`, `GCM`, `CMAC`, `DES`, `SHA256`, `CRYPTO_USER_API_*`, `KEY_DH_OPERATIONS`).
 - **Action:**
   ```sh
   systemctl start iwd
@@ -114,7 +114,7 @@
   ```
 - **Expected Result:** `hci_qca` sends WCN3990 power-on pulse, detects chip ROM version, raises UART to `3.2 Mbps`, downloads `crbtfw*.tlv` and `crnv*.bin`, and registers `hci0` (`Up` after `btmgmt power on`).
 - **Failure Criteria:** `tx_idle` / command timeout (`-ETIMEDOUT` `-110` on `ttyHS` / serdev), `QCA Failed to request file`, or `hci0` absent.
-- **BD_ADDR check:** Verify `btmgmt info` does not report a zeroed or duplicate invalid `00:00:00:00:00:00` address (if unprogrammed in OTP/NVM, set locally via `btmgmt public-addr` or local-only DT override; never commit a device MAC).
+- **BD_ADDR check:** Verify `btmgmt info` does not report a zeroed or placeholder `00:00:00:00:5a:ad` / `39:90:21:64:07:00` address (`kontikios-wireless-mac hci0` preserves factory addresses and sets a deterministic SHA-256 LAA address otherwise; never commit a device MAC or serial).
 
 ### Stage 10 — Bluetooth Discovery & Pairing
 - **Dependencies:** Stage 9; `bluetoothd` (`configs/wireless/bluetooth/main.conf`) + `CONFIG_UHID=y`.
@@ -127,6 +127,11 @@
   ```
 - **Expected Result:** Discovery lists nearby devices; pairing, bonding, and HID/GATT connection succeed without UART framing errors or IBS stalls.
 - **Failure Criteria:** Empty scan, UART overrun/framing errors at `3.2 Mbps`, or disconnect/crash during pairing.
+
+- **Safety & Privacy Invariants (Run 3+):**
+  - Confirm `rmtfs` opens ONLY RAM-backed `/run/rmtfs/modem_*` files (`ls -l /proc/$(pgrep -x rmtfs)/fd` shows zero `/dev/mmcblk*` partition handles).
+  - Confirm `systemctl stop kontikios-wireless-radio.service` only soft-blocks `wifi` + `bluetooth`, unbinds `18800000.wifi`, and stops `4080000.remoteproc` without disabling regulators shared by display/eMMC/USB (`l6`/`l9`/`l13` stay refcounted if another consumer holds them).
+  - Verify cross-reboot MAC stability by comparing Boot 1 vs Boot 2 MAC equality in memory without printing raw `/sys/devices/soc0/serial_number`, `androidboot.serialno`, or derived MACs into saved evidence logs.
 
 ### Stage 11 — Suspend/Resume & Power Consumption Baseline
 - **Dependencies:** Stages 1–10; battery operation (USB unplugged after triggering, or inline current meter); `90-wcn3990-pm.rules` (`power_save on`).

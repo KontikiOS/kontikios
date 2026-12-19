@@ -1,0 +1,22 @@
+# /etc/systemd/system/rmtfs-ro.service
+# RAM-backed RMTFS server for KontikiOS SDM636/WCN3990 bring-up.
+# Mask stock /lib/systemd/system/rmtfs.service (-r -P writes/reads eMMC partitions)
+# before enabling this unit so MPSS never writes modemst*/fsg/fsc on eMMC.
+
+[Unit]
+Description=KontikiOS RAM-Backed Qualcomm RMTFS
+DefaultDependencies=no
+After=systemd-modules-load.service
+Before=kontikios-wireless-radio.service
+ConditionPathExists=/usr/bin/rmtfs
+
+[Service]
+Type=simple
+ExecStartPre=/bin/mkdir -p /run/rmtfs
+ExecStartPre=/bin/sh -c 'for p in modem_fs1 modem_fs2 modem_fsg; do [ -f "/run/rmtfs/$p" ] || truncate -s 2M "/run/rmtfs/$p"; done; [ -f /run/rmtfs/modem_fsc ] || truncate -s 4K /run/rmtfs/modem_fsc'
+ExecStart=/usr/bin/rmtfs -o /run/rmtfs -s
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target
